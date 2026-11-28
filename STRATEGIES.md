@@ -10,8 +10,23 @@ Every strategy **must pass all data-quality rules** from the rules engine: strik
 | `high_conviction` | Fewer, stronger bets | min_edge 8 %, min_prob 60 % |
 | `late_window` | Only the last 35 % of a window, when the spot/strike gap carries the most information | min_edge 3 %, max_frac_left 0.35 |
 | `favorite` | Back the likely side only | min_edge 3 %, min_prob 65 %, min_ask 55¢ |
+| `favorite_band` | **Shadow-only research book.** Tests the favourite-longshot bias: buy the side priced 92–97¢ | min_ask 92¢, max_ask 97¢, max_spread 3¢, flat stake $25 |
 
-Parameter bounds (`strategies.PARAM_BOUNDS`) are min_edge 0.02–0.25, min_prob 0–0.95, min_ask 0–0.95, max_ask 0.05–1, max_frac_left 0.05–1. Every value is clamped wherever it comes from: YAML, the operator or the LLM.
+Parameter bounds (`strategies.PARAM_BOUNDS`) are min_edge 0.02–0.25, min_prob 0–0.95, min_ask 0–0.95, max_ask 0.05–1, max_frac_left 0.05–1, blend_w 0–1, max_spread 0.01–0.06, stake_usd 0–50. Every value is clamped wherever it comes from: YAML, the operator or the LLM.
+
+- **`blend_w`** (default 1 = model only): the strategy decides and sizes with `blend_w × model + (1 − blend_w) × market mid`. The model is over-confident at the extremes, so this is a way to shrink it toward the market. A 50/50 blend was tested on Nov 24–25 and lost money in a one-entry-per-market replay, so no strategy uses it by default (docs/EDGE_RESEARCH.md).
+- **`max_spread`** can only tighten the rules-engine spread cap.
+- **`stake_usd`** replaces Kelly with a flat stake. It is still capped by `max_per_bet_usd`, `max_fraction_of_bankroll`, `max_contracts` and cash.
+- **Shadow-only strategies** (`strategies.SHADOW_ONLY`, currently `favorite_band`) replace the base `ask_bounds` and `min_edge_after_fees` checks with their own filters; strike, timing, spread and liquidity checks still apply. `write_active` refuses them and the promotion gate fails them. See INVARIANTS 6b.
+- Strategy books and execution now size with the strategy's decision probability and the **real per-contract fee** (previously the fill signal carried `fee_per_contract = 0`, so Kelly ignored fees).
+
+### Correlation caps
+
+`risk.max_same_side_positions` (default YAML: 2) and `risk.max_positions_per_asset` (default YAML: 1) cap open positions betting the same direction and positions on one coin. BTC/ETH/SOL/XRP windows often lose together, and one coin's 5m/15m/1h windows overlap. `0` turns a cap off (the code default).
+
+### Outcome recorder
+
+The strategy lab writes `data/outcomes.csv` with the official settlement of **every** discovered market, traded or not. The walk-forward and `scripts/edge_report.py` prefer it over the spot-near-close proxy. Run `PYTHONPATH=src python scripts/edge_report.py --data data` to re-test every finding on new data.
 
 ## Shadow books
 

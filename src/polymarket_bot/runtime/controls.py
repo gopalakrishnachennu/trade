@@ -69,6 +69,7 @@ FIELDS: dict[str, Field] = {
     "pattern_mode_high_conviction": Field("choice", "Pattern mode · high_conviction", choices=("shadow", "active", "off"), path=("patterns", "by_strategy", "high_conviction")),
     "pattern_mode_late_window": Field("choice", "Pattern mode · late_window", choices=("shadow", "active", "off"), path=("patterns", "by_strategy", "late_window")),
     "pattern_mode_favorite": Field("choice", "Pattern mode · favorite", choices=("shadow", "active", "off"), path=("patterns", "by_strategy", "favorite")),
+    "pattern_mode_favorite_band": Field("choice", "Pattern mode · favorite_band", choices=("shadow", "active", "off"), path=("patterns", "by_strategy", "favorite_band")),
     "pattern_min_samples": Field("float", "Pattern min samples", 5, 200, path=("patterns", "min_samples"), unit="trades"),
     "attribution_mode": Field("choice", "Loss attribution", choices=("shadow", "active", "off"), path=("patterns", "attribution_mode")),
     "counterfactual_mode": Field("choice", "Counterfactual evidence", choices=("shadow", "active", "off"), path=("patterns", "counterfactual_mode")),
@@ -77,6 +78,7 @@ FIELDS: dict[str, Field] = {
     "calibration_method": Field("choice", "Calibration method", choices=("isotonic", "platt"), path=("patterns", "calibration_method")),
     "bandit_mode": Field("choice", "Contextual bandit", choices=("shadow", "active", "off"), path=("patterns", "bandit_mode")),
     "rules_lab_mode": Field("choice", "Rules lab mode", choices=("shadow", "active", "off"), path=("rules_lab", "mode")),
+    "exit_mode": Field("choice", "Position exits", choices=("off", "shadow", "active"), path=("exits", "mode")),
     "assets": Field("subset", "Enabled assets", choices=ALL_ASSETS),
     "horizons": Field("subset", "Enabled horizons", choices=ALL_HORIZONS),
 }
@@ -117,6 +119,7 @@ def defaults_from(cfg: Config) -> dict[str, Any]:
         "pattern_mode_high_conviction": cfg.pattern_mode_for("high_conviction"),
         "pattern_mode_late_window": cfg.pattern_mode_for("late_window"),
         "pattern_mode_favorite": cfg.pattern_mode_for("favorite"),
+        "pattern_mode_favorite_band": cfg.pattern_mode_for("favorite_band"),
         "pattern_min_samples": cfg.pattern_min_samples,
         "attribution_mode": cfg.attribution_mode,
         "counterfactual_mode": cfg.counterfactual_mode,
@@ -125,6 +128,7 @@ def defaults_from(cfg: Config) -> dict[str, Any]:
         "calibration_method": cfg.calibration_method,
         "bandit_mode": cfg.bandit_mode,
         "rules_lab_mode": cfg.rules_lab_mode,
+        "exit_mode": cfg.exit_mode,
         "assets": list(cfg.assets),
         "horizons": list(cfg.horizons),
     }

@@ -2,6 +2,26 @@
 
 All times ET.
 
+## 2026-11-25 (morning) — active position management (paper)
+
+- Position manager re-scores every open paper position each tick and can sell at the best bid when the net bid (minus the official taker fee and visible depth) beats the EV of holding a shrunk model P. Hysteresis, a minimum hold, and a hard ban on stale data or HALT auto-exits prevent churn and fail-closed mistakes. Take-profit, trailing, model-P collapse, and a near-expiry vol guard are composable. Default `exits.mode` is off or shadow until fee-aware replay beats hold-to-settle.
+- Full top-of-book bids and sizes are now recorded to `data/quotes.csv` (~2s). Historical replay reconstructs bids from evaluation ask+spread.
+- Payoff-aware entry ranking (better win/loss at equal EV) and an optional max-loss cap as a fraction of bankroll / session gains. Fractional Kelly already uses the true payoff ratio (W = 1 − price − fee).
+- Dashboard: open positions show live bid vs hold EV vs sell EV and the exit decision; an exits blotter logs real and shadow exits.
+- Re-entry after an exit in the same window requires a cooldown and a fresh edge, and never flips side. Exit fee is charged once; settlement of an exited position does not charge a third fee.
+
+## 2026-11-28 — Edge research: outcome recorder, favourite-band research book, correlation caps, fee-aware sizing
+
+Based on the Nov 24–25 archives (docs/EDGE_RESEARCH.md). Paper only; no hard cap loosened.
+
+- **Outcome recorder** (`src/polymarket_bot/outcomes.py`): the strategy lab writes the official settlement of every discovered market to `data/outcomes.csv`. Before this, only markets some book traded had a known outcome (342 of 1,416), which made honest backtests impossible. Walk-forward now prefers these official outcomes over the spot-near-close proxy (wrong on ~3% of markets, all close finishes).
+- **`favorite_band`** shadow-only research book: side priced 92–97¢, spread ≤ 3¢, flat $25 stake. Tests the favourite-longshot bias. Cannot become active (INVARIANTS 6b).
+- **New strategy params**: `blend_w` (model/market blend), `max_spread` (tighten only), `stake_usd` (flat stake, still inside hard caps).
+- **Correlation caps**: `risk.max_same_side_positions: 2`, `risk.max_positions_per_asset: 1` in the default YAML (code default 0 = off).
+- **Fix: Kelly ignored fees on fills.** Execution and shadow books built the fill signal with `fee_per_contract = 0`; signal dicts now carry the fee and sizing uses it. Slightly smaller stakes.
+- **Pattern layer frozen to shadow** for every strategy (was active for `high_conviction` and `favorite`). With ~200 settled trades the learning layers mostly fit noise; the live `favorite` shadow book lost $120 on the same two days its replay made $758. Note: a Controls overlay on the droplet overrides YAML; check `/api/controls` after deploy.
+- **`scripts/edge_report.py`**: stdlib-only, re-runnable test of market calibration, model vs market Brier, the favourite band and the blend rule, split by day, official/log outcomes only by default.
+
 ## 2026-11-25 (05:10+) — Activate verified rules; per-strategy pattern; safety demotion
 
 - Manually activated the walk-forward-verified skip rules (`skip-mid-prob-0.4-0.5`, `skip-mom-window-chop`, `skip-15m-against-mom-1m`, and `skip-late-chop` if it still beat the gate). They run in `rules_lab.mode=active`. Auto-promote stays **off**. Bandit and calibration stay **shadow**. Hard caps and HALT invariants are unchanged (paper only).

@@ -134,7 +134,10 @@ class TestEscalationToSessionStop(unittest.TestCase):
 class TestMidnightResetsBreachCount(unittest.TestCase):
     def test_calendar_day_clears_breaches_and_cooldown(self):
         cfg = load_config(ROOT / "config.yaml")
-        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day"}}, root=cfg.root)
+        _pl = dict((cfg.raw.get("risk") or {}).get("profit_lock") or {})
+        _pl["lock_mode"] = "cooldown"
+        plock = _pl
+        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day", "profit_lock": plock, "max_same_dir_assets": 0}}, root=cfg.root)
         with tempfile.TemporaryDirectory() as td:
             db = Store(Path(td) / "p.sqlite", Path(td) / "t.csv", Path(td) / "e.csv", Path(td) / "q.csv")
             # Session Nov 24: target hit, then floor breach (cooldown would run past midnight)
@@ -208,7 +211,10 @@ class TestRollingGuard(unittest.TestCase):
 class TestRestartPersistence(unittest.TestCase):
     def test_cooldown_survives_process_restart_and_does_not_go_stale(self):
         cfg = load_config(ROOT / "config.yaml")
-        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day"}}, root=cfg.root)
+        _pl = dict((cfg.raw.get("risk") or {}).get("profit_lock") or {})
+        _pl["lock_mode"] = "cooldown"
+        plock = _pl
+        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day", "profit_lock": plock, "max_same_dir_assets": 0}}, root=cfg.root)
         with tempfile.TemporaryDirectory() as td:
             db = Store(Path(td) / "p.sqlite", Path(td) / "t.csv", Path(td) / "e.csv", Path(td) / "q.csv")
             db.write_order(_paper("w1", datetime(2026, 11, 25, 1, 0, tzinfo=ET),
@@ -302,6 +308,7 @@ class TestDashboardRiskPhases(unittest.TestCase):
         halt = {"halted": False}
         self.assertEqual(app.risk_state("OK", "", halt, {"risk_halt": None, "lock": {"phase": "TRADING"}}, {})["state"], "TRADING")
         self.assertEqual(app.risk_state("OK", "", halt, {"risk_halt": None, "lock": {"phase": "LOCKED", "target_usd": 50, "floor_usd": 42, "peak_usd": 60, "size_mult": 0.5, "breach_count": 0, "max_breaches": 3, "display_phase": "LOCKED-HALF"}}, {})["state"], "LOCKED-HALF")
+        self.assertEqual(app.risk_state("OK", "", halt, {"risk_halt": None, "lock": {"phase": "REDUCED", "display_phase": "REDUCED", "size_mult": 0.5, "breach_count": 2, "recover_peak": 43.28}}, {})["state"], "REDUCED")
         self.assertEqual(app.risk_state("OK", "", halt, {"risk_halt": "cooldown after floor breach 1/3, resumes 4:15 AM ET", "lock": {"phase": "COOLDOWN", "display_phase": "COOLDOWN", "breach_count": 1, "max_breaches": 3, "cooldown_until": 1, "resume_et": "4:15 AM ET"}}, {})["state"], "COOLDOWN")
         self.assertEqual(app.risk_state("OK", "", halt, {"risk_halt": "session stop after floor breach 3/3", "lock": {"phase": "STOPPED_SESSION"}}, {})["state"], "SESSION STOP")
         self.assertEqual(app.risk_state("HALTED", "rolling_drawdown", {"halted": True, "reason": "rolling_drawdown"}, {"lock": {}}, {})["state"], "HALT")

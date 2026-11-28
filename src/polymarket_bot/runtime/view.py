@@ -192,6 +192,7 @@ def compose(bus: Bus, latch: HaltLatch, cfg=None, now: float | None = None) -> d
         "pnl": execution.get("pnl") or {},
         "open_positions": execution.get("open_positions") or [],
         "fills": execution.get("fills") or [],
+        "exits": execution.get("exits") or [],
         "equity_curve": execution.get("curve") or [],
         "events": bus.recent_events(250),
         "rules": rules,

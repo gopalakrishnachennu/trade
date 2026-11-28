@@ -149,11 +149,15 @@ class RiskManager:
         return self.lock_state(state, now=now).size_mult
 
     def daily_halt_reason(self, state: RiskState, now: Optional[float] = None) -> Optional[str]:
-        """Why new entries are stopped for the active window (floor / target / loss limit), or None.
+        """Why new entries are stopped for the active window (cooldown / session stop / loss limit).
 
         Only blocks *new* entries. Open positions are left to settle.
+        TRADING / LOCKED / REDUCED must not block — they only change size_mult.
         """
-        return self.lock_state(state, now=now).reason
+        st = self.lock_state(state, now=now)
+        if st.phase == "COOLDOWN" or str(st.phase or "").startswith("STOPPED"):
+            return st.reason
+        return None
 
     def apply_daily_halts(self, state: RiskState, now: Optional[float] = None) -> Optional[str]:
         reason = self.daily_halt_reason(state, now=now)
@@ -165,7 +169,8 @@ class RiskManager:
             return f"kill switch file present: {self.cfg.kill_switch_file}"
         return None
 
-    def allow(self, state: RiskState, market_slug: str, cost: float, cash: float, now: Optional[float] = None) -> Optional[str]:
+    def allow(self, state: RiskState, market_slug: str, cost: float, cash: float, now: Optional[float] = None,
+              asset: Optional[str] = None, side: Optional[str] = None) -> Optional[str]:
         if state.all_settles is not None:
             lock_reason = self.apply_daily_halts(state, now=now)
             reason = self.kill_switch_on() or lock_reason
@@ -183,6 +188,20 @@ class RiskManager:
             return f"exposure ${state.open_exposure + cost:.2f} exceeds max ${self.cfg.max_open_exposure_usd:.2f}"
         if self.cfg.one_position_per_market and market_slug in state.by_market:
             return "already have an open position in this market"
+        cap = int(getattr(self.cfg, "max_same_dir_assets", 0) or 0)
+        if cap > 0 and asset and side:
+            group = {str(a).lower() for a in (getattr(self.cfg, "correlated_assets", None) or ("btc", "eth", "sol", "xrp"))}
+            a = str(asset).lower()
+            if a in group:
+                same = {
+                    (o.asset or "").lower()
+                    for o in state.open_orders.values()
+                    if (o.side or "").lower() == str(side).lower()
+                    and (o.asset or "").lower() in group
+                }
+                if a not in same and len(same) >= cap:
+                    return (f"max {cap} same-direction open assets already "
+                            f"{side.upper()} on {', '.join(sorted(same))}")
         return None
 
     def register_open(self, state: RiskState, order: PaperOrder) -> None:

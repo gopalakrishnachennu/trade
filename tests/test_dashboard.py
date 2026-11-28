@@ -402,7 +402,13 @@ class ProfitLockTests(unittest.TestCase):
         self.assertIsNone(rm.daily_halt_reason(st))
         self.assertEqual(rm.size_multiplier(st), cfg.locked_size_mult)
         st.realized_pnl, st.settles = 40.0, [(1.0, 60.0), (2.0, -20.0)]
-        self.assertIn("floor", rm.daily_halt_reason(st))
+        if cfg.lock_mode == "reduce":
+            # Continuous reduced size: entries stay open at 0.5×; no cooldown reason.
+            self.assertIsNone(rm.daily_halt_reason(st))
+            self.assertEqual(rm.size_multiplier(st), 0.5)
+            self.assertEqual(rm.lock_state(st).phase, "REDUCED")
+        else:
+            self.assertIn("floor", rm.daily_halt_reason(st))
 
     def test_controls_validate_lock_fields(self):
         self.assertEqual(ctl.validate({"target_mode": "fixed"}), {"target_mode": "fixed"})

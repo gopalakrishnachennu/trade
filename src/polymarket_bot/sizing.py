@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from typing import Optional
+
 from .config import Config
 from .fees import taker_fee_usd
 from .models import Market, Signal
+from .position_manager import loss_budget
 
 
 def kelly_fraction(prob: float, price: float, fee_per_contract: float) -> float:
@@ -25,7 +28,8 @@ def kelly_fraction(prob: float, price: float, fee_per_contract: float) -> float:
 
 
 def size_order(signal: Signal, market: Market, cash: float, cfg: Config,
-               kelly_mult: float = 1.0, pattern_mult: float = 1.0) -> tuple[float, float, float]:
+               kelly_mult: float = 1.0, pattern_mult: float = 1.0,
+               session_pnl: Optional[float] = None, stake_usd: float = 0.0) -> tuple[float, float, float]:
     """Return (contracts, cost_usd, fee_usd). Contracts may be 0 if too small.
 
     kelly_mult <= 1 shrinks Kelly & max fraction (profit-lock mode).
@@ -35,10 +39,24 @@ def size_order(signal: Signal, market: Market, cash: float, cfg: Config,
     f_full = kelly_fraction(signal.model_prob, signal.ask, fee_pc)
     km = max(0.0, min(1.0, float(kelly_mult)))
     pm = max(0.25, min(1.50, float(pattern_mult)))
-    f = min(f_full * cfg.kelly_fraction * km * pm, cfg.max_fraction_of_bankroll * km)
-    if f <= 0 or cash <= 0:
-        return 0.0, 0.0, 0.0
-    budget = min(cash * f, cfg.max_per_bet_usd, cash)
+    if stake_usd and stake_usd > 0:
+        # Flat stake (research books); still capped by bankroll fraction, per-bet cap and cash.
+        if cash <= 0:
+            return 0.0, 0.0, 0.0
+        budget = min(float(stake_usd) * km, cash * cfg.max_fraction_of_bankroll, cfg.max_per_bet_usd, cash)
+    else:
+        f = min(f_full * cfg.kelly_fraction * km * pm, cfg.max_fraction_of_bankroll * km)
+        if f <= 0 or cash <= 0:
+            return 0.0, 0.0, 0.0
+        budget = min(cash * f, cfg.max_per_bet_usd, cash)
+    if getattr(cfg, "payoff_caps", False):
+        budget = min(budget, loss_budget(
+            cash, session_pnl,
+            max_per_bet=cfg.max_per_bet_usd,
+            frac_bankroll=cfg.max_loss_frac_bankroll,
+            frac_session=cfg.max_loss_frac_session_gain,
+            min_cap=cfg.min_loss_cap_usd,
+        ))
     # iterate once so fee is included in the budget
     # cost = contracts * price + fee(contracts, price)
     # fee ≈ theta * C * p * (1-p), so cost ≈ C * (p + theta*p*(1-p))

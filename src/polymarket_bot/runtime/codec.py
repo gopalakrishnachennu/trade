@@ -73,6 +73,10 @@ def book_to_dict(b: Book) -> dict[str, Any]:
         "down_ask": b.down_ask,
         "spread": b.spread,
         "last_trade": b.last_trade,
+        "up_bid": b.mark_price("up"),
+        "down_bid": b.mark_price("down"),
+        "bids": [{"price": l.price, "qty": l.qty} for l in (b.bids or [])],
+        "offers": [{"price": l.price, "qty": l.qty} for l in (b.offers or [])],
     }
 
 
@@ -95,6 +99,7 @@ def signal_to_dict(s: Signal) -> dict[str, Any]:
         "model_prob": f(s.model_prob),
         "ask": f(s.ask),
         "edge_after_fees": f(s.edge_after_fees),
+        "fee_per_contract": f(s.fee_per_contract),
         "spread": f(s.spread),
         "liquidity_contracts": f(s.liquidity_contracts),
         "spot": f(s.spot),

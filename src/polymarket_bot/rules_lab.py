@@ -33,7 +33,7 @@ ALLOWED_FIELDS = frozenset({
     "depth_contracts", "depth_usd", "strategy", "edge_bucket",
     # Entry-time path features (computed only from ticks at or before the decision).
     "mom_1m", "mom_3m", "mom_window", "mom_1m_bucket", "mom_3m_bucket", "mom_window_bucket",
-    "strike_cross_count", "crosses_bucket", "drift_dir", "signed_drift",
+    "strike_cross_count", "crosses_bucket", "drift_dir", "signed_drift", "btc_lead_mom",
 })
 ALLOWED_OPS = frozenset({"eq", "ne", "lt", "lte", "gt", "gte", "in", "not_in"})
 ALLOWED_ACTIONS = frozenset({"skip", "size_mult"})
@@ -541,7 +541,11 @@ def tick_lifecycle(data_dir: Path, settings: Optional[dict] = None) -> list[dict
             # champion by more than demote_margin_usd (default 20).
             min_t = int(s.get("demote_min_trades") or 20)
             margin = float(s.get("demote_margin_usd") or 0.0)
-            if int(book.get("trades") or 0) >= min_t:
+            # Live net contribution is measured on trades where the rule actually
+            # applied, not on every fill in the book (unapplied fills are a wash).
+            applied = book.get("applied")
+            n = int(applied if applied is not None else (book.get("trades") or 0))
+            if n >= min_t:
                 g = evaluate_gate(book, s)
                 update_proposal(data_dir, pid, gate=g)
                 delta = float(book.get("pnl") or 0) - float(book.get("champ_pnl") or 0)

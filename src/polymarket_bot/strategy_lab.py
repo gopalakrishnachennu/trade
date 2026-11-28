@@ -158,6 +158,8 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
     sdir = strat.strategies_dir(data_dir)
     root = sdir / "shadow"
     books = {name: ShadowBook(cfg, name, root) for name in strat.names()}
+    from .outcomes import OutcomeRecorder
+    recorder = OutcomeRecorder(data_dir / "outcomes.csv", cfg.timezone)
     last_metrics = 0.0
     settings = reviewer.read_settings(data_dir)
     every = review_every_s if review_every_s is not None else float(settings["review_interval_min"]) * 60
@@ -182,6 +184,13 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
                      for a in cfg.assets}
         signals = ((eng or {}).get("payload") or {}).get("signals") or []
         fresh = eng is not None and (time.time() - float(eng.get("ts_unix") or 0)) < 10
+        try:
+            recorder.observe(markets.values())
+            for row in recorder.record_due(price_map):
+                bus.event("outcome", "strategy_lab", f"OUTCOME {row['market_slug']} {row['result'].upper()} "
+                                                     f"settle={row['settlement_price']} strike={row['price_to_beat']}")
+        except Exception as exc:  # research data only; never stops the lab
+            log.warning("outcome recorder failed: %s", exc)
         for name, b in books.items():
             b.maybe_roll_day(cfg)
             for o in b.executor.settle_due(markets, price_map):
@@ -193,7 +202,7 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
                 continue
             for raw in signals:
                 base = {**raw, "rule_checks": raw.get("base_checks") or raw.get("rule_checks") or []}
-                ok, _ = strat.evaluate(name, params[name], base, cfg.min_edge)
+                ok, _ = strat.evaluate(name, params[name], base, cfg.min_edge, cfg.fee_theta)
                 if not ok:
                     continue
                 slug = raw.get("market_slug")
@@ -203,18 +212,21 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
                 cid = f"{slug}:{raw.get('side')}"
                 if cid in b.seen or time.monotonic() - b.rejected_at.get(cid, -1e9) < 30:
                     continue
+                # Size with the probability the strategy decided on (the blend
+                # when params set blend_w < 1) and the real per-contract fee.
+                dprob, dedge = strat.decision_prob(name, params[name], raw, cfg.fee_theta)
                 sig = Signal(
                     market_slug=slug, asset=raw.get("asset"), horizon=raw.get("horizon"),
-                    side=raw.get("side"), model_prob=raw.get("model_prob") or 0,
-                    ask=raw.get("ask") or 0, fee_per_contract=0.0,
-                    edge_after_fees=raw.get("edge_after_fees") or 0,
+                    side=raw.get("side"), model_prob=dprob if dprob is not None else (raw.get("model_prob") or 0),
+                    ask=raw.get("ask") or 0, fee_per_contract=raw.get("fee_per_contract") or 0.0,
+                    edge_after_fees=dedge if dedge is not None else (raw.get("edge_after_fees") or 0),
                     spread=raw.get("spread"), liquidity_contracts=raw.get("liquidity_contracts") or 0,
                     spot=raw.get("spot"), price_to_beat=raw.get("price_to_beat"),
                     seconds_remaining=raw.get("seconds_remaining") or 0,
                     annualized_vol=raw.get("annualized_vol"), reasons=[], passed=True,
                     rule_checks=list(raw.get("rule_checks") or []),
                 )
-                filled = b.executor.try_fill(sig, m)
+                filled = b.executor.try_fill(sig, m, stake_usd=float(params[name].get("stake_usd") or 0.0))
                 if filled and filled.status == "open":
                     b.seen.add(cid)
                     bus.event("shadow", "strategy_lab", f"[{name}] FILL {filled.side.upper()} {filled.asset.upper()} {filled.horizon} @ {filled.price:.3f} ${filled.cost_usd:.2f}")
@@ -254,6 +266,18 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
             _atomic_json(state_path, {"last_review": last_review})
             review_thread = threading.Thread(target=reviewer.run_review_safe, args=(data_dir, "hourly", bus), daemon=True)
             review_thread.start()
+        # Once per calendar day ET: analyst snapshot + drop losing active rules.
+        try:
+            from .daily_review import should_run_today, run_daily_review
+            if should_run_today(data_dir) and (review_thread is None or not review_thread.is_alive()):
+                import threading
+                review_thread = threading.Thread(
+                    target=lambda: run_daily_review(data_dir, cfg, bus),
+                    daemon=True,
+                )
+                review_thread.start()
+        except Exception:
+            pass
         time.sleep(1)
     for b in books.values():
         b.store.close()

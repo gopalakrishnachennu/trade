@@ -94,8 +94,11 @@ class TestContinuousAccounting(unittest.TestCase):
 class TestRiskWindowAndRollover(unittest.TestCase):
     def test_midnight_rollover_clears_stale_profit_lock_and_preserves_equity(self):
         cfg = load_config("config.yaml")
-        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day"}}, root=cfg.root)
-        cfg_roll = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "rolling_24h"}}, root=cfg.root)
+        _pl = dict((cfg.raw.get("risk") or {}).get("profit_lock") or {})
+        _pl["lock_mode"] = "cooldown"
+        plock = _pl
+        cfg_cal = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "calendar_day", "profit_lock": plock, "max_same_dir_assets": 0}}, root=cfg.root)
+        cfg_roll = Config(raw={**cfg.raw, "risk": {**cfg.raw.get("risk", {}), "window_mode": "rolling_24h", "profit_lock": plock, "max_same_dir_assets": 0}}, root=cfg.root)
         with tempfile.TemporaryDirectory() as td:
             db = _mk_store(Path(td))
             t1 = datetime(2026, 11, 24, 22, 0, tzinfo=ET)

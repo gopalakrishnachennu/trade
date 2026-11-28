@@ -234,9 +234,15 @@ def run_book_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                 if book:
                     d = book_to_dict(book)
                     d["quote_source"] = books.quote_source.get(m.slug)
-                    d["quote_lag_seconds"] = books.lag_seconds(m.slug)
+                    d["quote_lag_seconds"] = books.lag_seconds(m.slug)  # first-quote delay after window open
+                    d["polled_ts"] = time.time()  # freshness of this snapshot
                     out[m.slug] = d
             bus.publish("books", {"books": out})
+            try:
+                from ..quotes import record_books
+                record_books(cfg.sqlite_path.parent, out, markets)
+            except Exception:
+                log.warning("quotes record failed", exc_info=True)
             bus.beat("book_feed", ok=True, status="ok", n=len(out))
             time.sleep(2)
         return 0
@@ -245,15 +251,21 @@ def run_book_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
 
 
 def _book_from_dict(d: dict):
-    from ..models import Book
+    from ..models import Book, BookLevel
+    bids = [BookLevel(price=float(x["price"]), qty=float(x["qty"]))
+            for x in (d.get("bids") or []) if isinstance(x, dict) and x.get("price") is not None]
+    offers = [BookLevel(price=float(x["price"]), qty=float(x["qty"]))
+              for x in (d.get("offers") or []) if isinstance(x, dict) and x.get("price") is not None]
     return Book(
         slug=d.get("slug") or "",
-        best_bid=d.get("best_bid"),
-        best_ask=d.get("best_ask"),
-        long_quote=d.get("long_quote"),
-        short_quote=d.get("short_quote"),
+        best_bid=d.get("best_bid") if d.get("best_bid") is not None else d.get("up_bid"),
+        best_ask=d.get("best_ask") if d.get("best_ask") is not None else d.get("up_ask"),
+        long_quote=d.get("long_quote") if d.get("long_quote") is not None else d.get("up_ask"),
+        short_quote=d.get("short_quote") if d.get("short_quote") is not None else d.get("down_ask"),
         bid_shares=float(d.get("bid_shares") or 0),
         ask_shares=float(d.get("ask_shares") or 0),
+        bids=bids,
+        offers=offers,
     )
 
 
@@ -376,11 +388,12 @@ def run_engine(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         s.edge_after_fees = cal_info["cal_edge"]
                 sd = signal_to_dict(s)
                 base_checks = list(sd.get("rule_checks") or [])
-                passed, checks = strat.evaluate(act["active"], act["params"], sd, eff.min_edge)
+                passed, checks = strat.evaluate(act["active"], act["params"], sd, eff.min_edge, eff.fee_theta)
                 passed_base = bool(passed)
                 feat = pat.extract_features(
                     sd, ts=now_unix, tz_name=tz, cfg=eff, strategy=act["active"],
                     ticks=hist.get(s.asset) or hist.get((s.asset or "").lower()) or [],
+                    index_ticks=hist,
                 )
                 layer = learn.decisions_for(feat, eff, pstore, bholder[0], data_dir, record_shadow=False)
                 pdec, bdec, rdec, composed = layer["pattern"], layer["bandit"], layer["rule"], layer["composed"]
@@ -601,6 +614,13 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
     risk.apply_daily_halts(state)
     handled_flatten = int(watcher.controls.get("flatten_id") or 0)
     tz = cfg.timezone
+    from ..position_manager import ExitJournal, params_from_cfg, evaluate_exit, entry_ts_unix, rank_key
+    from ..probability import realized_annualized_vol, clamp_vol, prob_settlement_up
+    from ..fees import fee_per_contract
+    journal = ExitJournal(Path(data_dir) / "runtime" / "exits.jsonl")
+    peak_bid: dict[str, float] = {}
+    last_marks: dict[str, dict] = {}
+    last_shadow: dict[str, tuple[float, str]] = {}
 
     def record_settled_pattern(order) -> None:
         if order.pnl_usd is None:
@@ -697,6 +717,139 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
         bus.event("flatten", "execution", f"flatten #{flatten_id} done: closed {closed}, pnl ${total:+.2f}; new entries paused",
                   flatten_id=flatten_id, closed=closed, pnl=total)
 
+    def _window_start_ts(order, market) -> Optional[int]:
+        if market is not None and getattr(market, "window_start", None) is not None:
+            return int(market.window_start.timestamp())
+        if order.window_end:
+            try:
+                end = datetime.fromisoformat(order.window_end.replace("Z", "+00:00")).timestamp()
+                hor = {"5m": 300, "15m": 900, "1h": 3600}.get(order.horizon, 0)
+                return int(end - hor) if hor else None
+            except Exception:
+                return None
+        return None
+
+    def manage_exits(books_d: dict, markets: dict, price_map: dict, indexes: dict, halted: bool) -> list:
+        """Re-score every open position. Shadow logs only; active sells at the bid."""
+        from ..position_manager import ExitRecord
+        pms = params_from_cfg(executor.cfg)
+        now_ts = time.time()
+        now_iso = datetime.now(ZoneInfo(tz)).isoformat(timespec="seconds")
+        marks = []
+        if pms.mode == "off":
+            for order in list(state.open_orders.values()):
+                last_marks.pop(order.id, None)
+            return marks
+        for order in list(state.open_orders.values()):
+            bd = books_d.get(order.market_slug)
+            book = _book_from_dict(bd) if bd else None
+            # quote_lag_seconds is "first quote after window open", not freshness.
+            book_age = None
+            if bd and bd.get("polled_ts") is not None:
+                try:
+                    book_age = max(0.0, now_ts - float(bd["polled_ts"]))
+                except (TypeError, ValueError):
+                    book_age = None
+            elif book is not None:
+                book_age = 0.0  # present in this tick's book snapshot
+            idx = indexes.get(order.asset) or {}
+            index_age = None
+            if idx.get("ts") is not None:
+                try:
+                    index_age = max(0.0, now_ts - float(idx["ts"]))
+                except (TypeError, ValueError):
+                    index_age = None
+            market = markets.get(order.market_slug)
+            end_ts = None
+            if order.window_end:
+                try:
+                    end_ts = datetime.fromisoformat(order.window_end.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    end_ts = None
+            seconds_left = None if end_ts is None else end_ts - now_ts
+            pts = price_map.get(order.asset) or []
+            asset = order.asset or ""
+            try:
+                vol_raw = realized_annualized_vol(pts, executor.cfg.vol_lookback_seconds)
+                vol = clamp_vol(vol_raw, executor.cfg.vol_floor(asset), executor.cfg.vol_ceiling(asset))
+            except Exception:
+                vol = None
+            try:
+                short_vol = realized_annualized_vol(pts, 90)
+            except Exception:
+                short_vol = None
+            strike = order.price_to_beat or (market.price_to_beat if market else None)
+            model_p = None
+            spot = pts[-1].close if pts else None
+            if strike and pts and vol is not None and end_ts is not None:
+                try:
+                    p_up = prob_settlement_up(pts, float(strike), int(end_ts), int(now_ts), float(vol))
+                    if p_up is not None:
+                        model_p = p_up if order.side == "up" else (1.0 - p_up)
+                except Exception:
+                    model_p = None
+            dec = evaluate_exit(
+                contracts=order.contracts, entry_price=order.price, entry_cost_usd=order.cost_usd,
+                entry_p=order.model_prob, entry_ts=entry_ts_unix(order), side=order.side,
+                now_ts=now_ts, model_p=model_p, book=book, book_age=book_age, index_age=index_age,
+                seconds_left=seconds_left, spot=spot, strike=strike, vol=vol,
+                entry_vol=None, short_vol=short_vol, peak_bid=peak_bid.get(order.id),
+                params=pms, halted=halted, theta=executor.cfg.fee_theta,
+            )
+            if dec.peak_bid is not None:
+                peak_bid[order.id] = dec.peak_bid
+            mark = {
+                "id": order.id, "market_slug": order.market_slug, "asset": order.asset,
+                "horizon": order.horizon, "side": order.side, "contracts": order.contracts,
+                "entry_price": order.price, "stake_usd": order.cost_usd,
+                "bid": dec.bid, "sell_ev": dec.sell_ev, "hold_ev": dec.hold_ev,
+                "model_p": dec.model_p, "action": dec.action, "reason": dec.reason,
+                "rule": dec.rule, "seconds_left": dec.seconds_left, "mode": pms.mode,
+            }
+            last_marks[order.id] = mark
+            marks.append(mark)
+            if dec.action not in ("exit", "partial") or dec.fill is None:
+                continue
+            if pms.mode == "shadow":
+                # Counterfactual proceeds vs holding; do not touch the position.
+                would_pnl = (dec.fill.proceeds_usd - (order.cost_usd * dec.fill.contracts / order.contracts)
+                             if order.contracts else 0.0)
+                prev = last_shadow.get(order.id)
+                if prev is None or prev[1] != dec.rule or now_ts - prev[0] >= 60:
+                    last_shadow[order.id] = (now_ts, dec.rule or "")
+                    journal.append(ExitRecord(
+                        ts=now_ts, slug=order.market_slug, side=order.side, reason=dec.reason,
+                        pnl_usd=round(would_pnl, 4), window_end=order.window_end or "",
+                        shadow=True, order_id=order.id,
+                    ))
+                    bus.event("exit", "execution",
+                              f"SHADOW would {dec.action} {order.side.upper()} {order.asset.upper()} {order.horizon} "
+                              f"@ {dec.bid:.3f} cf-pnl ${would_pnl:+.2f}: {dec.reason}",
+                              slug=order.market_slug, pnl=would_pnl, shadow=True)
+                continue
+            # active
+            closed = executor.close_for_exit(order, dec.fill, dec.reason, now_iso)
+            if closed is None:
+                continue
+            journal.append(ExitRecord(
+                ts=now_ts, slug=order.market_slug, side=order.side, reason=dec.reason,
+                pnl_usd=float(closed.pnl_usd or 0.0), window_end=order.window_end or "",
+                shadow=False, order_id=closed.id,
+            ))
+            record_settled_pattern(closed)
+            bus.event("exit", "execution",
+                      f"EXIT {closed.side.upper()} {closed.asset.upper()} {closed.horizon} "
+                      f"{closed.contracts:g} ct @ {dec.bid:.3f} pnl ${closed.pnl_usd:+.2f}: {dec.reason}",
+                      slug=order.market_slug, pnl=closed.pnl_usd)
+            if dec.action == "exit":
+                peak_bid.pop(order.id, None)
+                last_marks.pop(order.id, None)
+                ws = _window_start_ts(order, market)
+                if ws is not None:
+                    seen_ids.discard(f"paper:{order.market_slug}:{order.side}:{ws}")
+                seen_ids.discard(order.id)
+        return marks
+
     started_mono = time.monotonic()
     last_loop_mono = [time.monotonic()]
 
@@ -789,6 +942,14 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                 handled_flatten = fid
                 flatten(books_d, fid)
 
+            indexes = ((idx or {}).get("payload") or {}).get("indexes") or {}
+            try:
+                manage_exits(books_d, markets, price_map, indexes, halted)
+            except Exception as e:
+                log.exception("position manager failed")
+                # Fail closed: do not exit on an internal error; keep trading/settling.
+                bus.event("exit", "execution", f"position manager error (held all opens): {e}")
+
             if not halted:
                 gate_common = (
                     risk.kill_switch_on()
@@ -797,15 +958,23 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                     or risk.daily_halt_reason(state)
                 )
                 act = active_w.poll()
-                for raw in ((eng or {}).get("payload") or {}).get("signals") or []:
-                    if not raw.get("passed"):
-                        continue
+                _raw_sigs = [r for r in ((eng or {}).get("payload") or {}).get("signals") or [] if r.get("passed")]
+                def _rank_raw(r):
+                    try:
+                        ask = float(r.get("ask") or 0)
+                        return rank_key(float(r.get("edge_after_fees") or 0), ask,
+                                        fee_per_contract(executor.cfg.fee_theta, ask))
+                    except Exception:
+                        return (0, 0, 0)
+                _raw_sigs.sort(key=_rank_raw)
+                for raw in _raw_sigs:
                     # Defence in depth: re-apply the active strategy to the engine's
                     # base checks; skip if engine and execution disagree (mid-switch).
                     if raw.get("strategy") != act["active"] or int(raw.get("strategy_version") or 0) != int(act.get("version") or 0):
                         continue
                     ok2, _ = strat.evaluate(act["active"], act["params"],
-                                            {**raw, "rule_checks": raw.get("base_checks") or []}, watcher.cfg.min_edge)
+                                            {**raw, "rule_checks": raw.get("base_checks") or []}, watcher.cfg.min_edge,
+                                            watcher.cfg.fee_theta)
                     if not ok2:
                         continue
                     slug = raw.get("market_slug")
@@ -826,11 +995,14 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         continue
                     if time.monotonic() - rejected_at.get(cid, -1e9) < 30:
                         continue
+                    # Size with the strategy's decision probability
+                    # and the real per-contract fee, so Kelly is not oversized.
+                    dprob, dedge = strat.decision_prob(act["active"], act["params"], raw, watcher.cfg.fee_theta)
                     sig = Signal(
                         market_slug=slug, asset=raw.get("asset"), horizon=raw.get("horizon"),
-                        side=raw.get("side"), model_prob=raw.get("model_prob") or 0,
-                        ask=raw.get("ask") or 0, fee_per_contract=0.0,
-                        edge_after_fees=raw.get("edge_after_fees") or 0,
+                        side=raw.get("side"), model_prob=dprob if dprob is not None else (raw.get("model_prob") or 0),
+                        ask=raw.get("ask") or 0, fee_per_contract=raw.get("fee_per_contract") or 0.0,
+                        edge_after_fees=dedge if dedge is not None else (raw.get("edge_after_fees") or 0),
                         spread=raw.get("spread"), liquidity_contracts=raw.get("liquidity_contracts") or 0,
                         spot=raw.get("spot"), price_to_beat=raw.get("price_to_beat"),
                         seconds_remaining=raw.get("seconds_remaining") or 0,
@@ -841,6 +1013,7 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                     raw_feat = raw.get("pattern_features") or pat.extract_features(
                         raw, tz_name=tz, cfg=executor.cfg, strategy=act["active"],
                         ticks=hist.get(raw.get("asset")) or hist.get((raw.get("asset") or "").lower()) or [],
+                        index_ticks=hist,
                     )
                     layer = learn.decisions_for(
                         raw_feat, executor.cfg, pstore, bstore, data_dir,
@@ -880,6 +1053,18 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                     # Interlock check immediately before the fill — never skip this.
                     if latch.is_halted():
                         break
+                    block = journal.reentry_block(
+                        slug, raw.get("side") or "", time.time(),
+                        params_from_cfg(executor.cfg),
+                        edge=sig.edge_after_fees,
+                    )
+                    if block:
+                        if blocked.get(cid) != block:
+                            blocked[cid] = block
+                            bus.event("blocked", "execution",
+                                      f"{sig.side.upper()} {m.asset.upper()} {m.horizon} {block}",
+                                      slug=slug, edge=sig.edge_after_fees)
+                        continue
                     filled = executor.try_fill(sig, m, pattern_mult=pm)
                     if filled and filled.status == "open":
                         seen_ids.add(cid)
@@ -950,13 +1135,26 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
             for o in active_all[-500:]:
                 rec = _order_rec(o)
                 if o.status == "open":
+                    rec.update({k: v for k, v in (last_marks.get(o.id) or {}).items()
+                                if k not in rec or rec.get(k) is None or k in ("bid", "sell_ev", "hold_ev", "action", "reason", "rule", "model_p", "seconds_left")})
+                    # Always overlay live marks when present.
+                    if o.id in last_marks:
+                        rec.update({k: last_marks[o.id][k] for k in
+                                    ("bid", "sell_ev", "hold_ev", "action", "reason", "rule", "model_p", "seconds_left")
+                                    if k in last_marks[o.id]})
                     opens.append(rec)
                 fills.append(rec)
             if len(active_all) > 500:
                 for o in active_all[:-500]:
                     if o.status == "open":
-                        opens.append(_order_rec(o))
+                        rec = _order_rec(o)
+                        if o.id in last_marks:
+                            rec.update({k: last_marks[o.id][k] for k in
+                                        ("bid", "sell_ev", "hold_ev", "action", "reason", "rule", "model_p", "seconds_left")
+                                        if k in last_marks[o.id]})
+                        opens.append(rec)
             bus.publish("execution", {"pnl": now_eq, "open_positions": opens, "fills": fills, "curve": curve[-500:],
+                                      "exits": journal.recent(80),
                                       "controls_version": watcher.version})
             bus.beat("execution", ok=True, status="halted" if halted else "trading",
                      open=state.open_count, realized=state.realized_pnl, controls_version=watcher.version)

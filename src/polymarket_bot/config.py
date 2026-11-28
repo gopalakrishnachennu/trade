@@ -171,6 +171,40 @@ class Config:
         return float(_get(self.raw, "risk", "max_per_bet_usd", default=50))
 
     @property
+    def payoff_caps(self) -> bool:
+        return bool(_get(self.raw, "exits", "payoff_caps", default=False))
+
+    @property
+    def max_loss_frac_bankroll(self) -> float:
+        try:
+            return max(0.0, float(_get(self.raw, "exits", "max_loss_frac_bankroll", default=0.02) or 0))
+        except (TypeError, ValueError):
+            return 0.02
+
+    @property
+    def max_loss_frac_session_gain(self) -> float:
+        try:
+            return max(0.0, float(_get(self.raw, "exits", "max_loss_frac_session_gain", default=0.40) or 0))
+        except (TypeError, ValueError):
+            return 0.40
+
+    @property
+    def min_loss_cap_usd(self) -> float:
+        try:
+            return max(0.0, float(_get(self.raw, "exits", "min_loss_cap_usd", default=8.0) or 0))
+        except (TypeError, ValueError):
+            return 8.0
+
+    @property
+    def exit_mode(self) -> str:
+        v = str(_get(self.raw, "exits", "mode", default="off") or "off").lower()
+        return v if v in ("off", "shadow", "active") else "off"
+
+    @property
+    def exit_policy(self) -> str:
+        return str(_get(self.raw, "exits", "policy", default="combined") or "combined")
+
+    @property
     def daily_profit_target_pct(self) -> float:
         return float(_get(self.raw, "risk", "daily_profit_target_pct", default=0.05))
 
@@ -351,6 +385,26 @@ class Config:
         return (60, 120, 240)
 
     @property
+    def lock_mode(self) -> str:
+        """cooldown (timed pauses), reduce (keep trading smaller), or off (loss limit only)."""
+        v = str(_get(self.raw, "risk", "profit_lock", "lock_mode", default="cooldown")).strip().lower()
+        return v if v in ("cooldown", "reduce", "off") else "cooldown"
+
+    @property
+    def reduce_mults(self) -> tuple[float, ...]:
+        raw = _get(self.raw, "risk", "profit_lock", "reduce_mults", default=[0.5, 0.25])
+        if isinstance(raw, (list, tuple)) and raw:
+            return tuple(max(0.05, min(1.0, float(x))) for x in raw)
+        return (0.5, 0.25)
+
+    @property
+    def reduce_min_mult(self) -> float:
+        try:
+            return max(0.05, min(1.0, float(_get(self.raw, "risk", "profit_lock", "reduce_min_mult", default=0.25))))
+        except (TypeError, ValueError):
+            return 0.25
+
+    @property
     def rolling_guard_enabled(self) -> bool:
         return bool(_get(self.raw, "risk", "rolling_guard", "enabled", default=True))
 
@@ -386,8 +440,33 @@ class Config:
         return int(_get(self.raw, "risk", "max_concurrent_positions", default=4))
 
     @property
+    def max_same_side_positions(self) -> int:
+        """Max open positions betting the same direction (up/down). 0 = off."""
+        return max(0, int(_get(self.raw, "risk", "max_same_side_positions", default=0) or 0))
+
+    @property
+    def max_positions_per_asset(self) -> int:
+        """Max open positions on one coin across horizons. 0 = off."""
+        return max(0, int(_get(self.raw, "risk", "max_positions_per_asset", default=0) or 0))
+
+    @property
     def max_open_exposure_usd(self) -> float:
         return float(_get(self.raw, "risk", "max_open_exposure_usd", default=200))
+
+    @property
+    def max_same_dir_assets(self) -> int:
+        """Max distinct correlated assets with the same open side. 0 disables the cap."""
+        try:
+            return max(0, int(_get(self.raw, "risk", "max_same_dir_assets", default=0) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
+    def correlated_assets(self) -> tuple[str, ...]:
+        raw = _get(self.raw, "risk", "correlated_assets", default=["btc", "eth", "sol", "xrp"])
+        if isinstance(raw, (list, tuple)) and raw:
+            return tuple(str(x).lower() for x in raw)
+        return ("btc", "eth", "sol", "xrp")
 
     @property
     def kill_switch_file(self) -> Path:

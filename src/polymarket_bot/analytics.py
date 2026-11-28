@@ -132,7 +132,7 @@ def _f(x) -> Optional[float]:
         return None
 
 
-_FLAT_AT = re.compile(r"^flattened .* at (\d{4}-\d\d-\d\dT[0-9:.+-]+)$")
+_FLAT_AT = re.compile(r"(?:flattened|exited|partial exited) .* at (\d{4}-\d\d-\d\dT[0-9:.+-]+)$")
 
 
 def _settle_ts(r: dict, tz_name: str) -> Optional[float]:

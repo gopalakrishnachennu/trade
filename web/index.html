@@ -16,7 +16,7 @@ header.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:6
 .tag{border:1px solid var(--amber);color:var(--amber);padding:0 5px;font-size:10px;letter-spacing:.1em}
 .badge{font-weight:800;letter-spacing:.1em;padding:2px 8px;border-radius:2px;white-space:nowrap}
 .b-TRADING{background:var(--green);color:#04140c}.b-HALT,.b-HALTED,.b-LOSS,.b-SESSION{background:var(--red);color:#1a0000}
-.b-STALE,.b-PAUSED,.b-BLOCKED,.b-LOCK,.b-COOLDOWN{background:var(--amber);color:#1a1400}.b-PROFIT,.b-LOCKED-HALF{background:var(--violet);color:#14002a}.b-TARGET{background:var(--cyan);color:#001826}
+.b-STALE,.b-PAUSED,.b-BLOCKED,.b-LOCK,.b-COOLDOWN{background:var(--amber);color:#1a1400}.b-PROFIT,.b-LOCKED-HALF,.b-REDUCED{background:var(--violet);color:#14002a}.b-TARGET{background:var(--cyan);color:#001826}
 .riskreason{color:var(--muted);flex:1;min-width:200px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .clocks{color:var(--muted)}.clocks b{color:var(--text);font-weight:600}.clocks.bad b{color:var(--red)}
 nav{display:flex;gap:12px}
@@ -75,7 +75,7 @@ tbody tr:nth-child(even) td{background:#0f1217}
 .evfilter button{background:none;border:1px solid var(--line);color:var(--muted);font:inherit;font-size:10px;padding:1px 6px;cursor:pointer}
 .evfilter button.on{color:#1a1400;background:var(--amber);border-color:var(--amber)}
 .evfilter input{background:#0b0d10;border:1px solid var(--line);color:var(--text);font:inherit;font-size:10px;padding:1px 5px;width:150px}
-.k-fill,.k-settle{color:var(--green)}.k-halt,.k-reject{color:var(--red)}.k-blocked{color:var(--amber)}.k-control,.k-flatten{color:var(--cyan)}.k-decision{color:var(--text)}
+.k-fill,.k-settle{color:var(--green)}.k-halt,.k-reject{color:var(--red)}.k-blocked{color:var(--amber)}.k-control,.k-flatten,.k-exit{color:var(--cyan)}.k-decision{color:var(--text)}
 .note{color:var(--muted);font-size:10.5px}
 footer{color:var(--muted);font-size:10px;padding:8px 10px}
 @media(max-width:1200px){.r4{grid-template-columns:1fr 1fr}.r32{grid-template-columns:1fr}}
@@ -149,7 +149,9 @@ footer{color:var(--muted);font-size:10px;padding:8px 10px}
   </div>
 
   <div class="row r2">
-    <div class="panel"><h2>OPEN POSITIONS <span class="sub" id="openInfo"></span></h2><div class="scroll"><table id="opens"><thead></thead><tbody></tbody></table></div></div>
+    <div class="panel"><h2>OPEN POSITIONS <span class="sub" id="openInfo"></span></h2><div class="scroll"><table id="opens"><thead></thead><tbody></tbody></table></div>
+      <h2 style="margin-top:10px">EXITS <span class="sub" id="exitInfo"></span></h2><div class="scroll"><table id="exits"><thead></thead><tbody></tbody></table></div>
+    </div>
     <div class="panel"><h2>EVENTS · DECISIONS <span class="sub" id="evInfo"></span></h2>
       <div class="evfilter" id="evFilter"></div>
       <div class="scroll"><table id="events"><thead><tr><th>Time ET</th><th>Kind</th><th>Src</th><th>Message</th></tr></thead><tbody></tbody></table></div>
@@ -388,18 +390,19 @@ function lockKpis(k){
   if (!L) return kpi(`To +${pct(k.target_pct,1)} target`, k.target_hit?"HIT":usd(k.to_target_usd), k.target_hit?"cy":"", `target ${usd(start+(k.target_usd||0))}`);
   const modeTxt = L.mode==="fixed" ? "fixed stop" : "profit lock";
   const wLabel = L.window_mode==="calendar_day" ? "session ET" : `rolling ${L.window_hours||24}h`;
-  const ph = L.display_phase || ({TRADING:"TRADING",LOCKED:"LOCKED-HALF",COOLDOWN:"COOLDOWN",STOPPED_FLOOR:"SESSION STOP",STOPPED_LOSS:"SESSION STOP",STOPPED_TARGET:"SESSION STOP",STOPPED_SESSION:"SESSION STOP"}[L.phase]||L.phase);
+  const ph = L.display_phase || ({TRADING:"TRADING",LOCKED:"LOCKED-HALF",REDUCED:"REDUCED",COOLDOWN:"COOLDOWN",STOPPED_FLOOR:"SESSION STOP",STOPPED_LOSS:"SESSION STOP",STOPPED_TARGET:"SESSION STOP",STOPPED_SESSION:"SESSION STOP"}[L.phase]||L.phase);
   const bc = L.breach_count||0, mb = L.max_breaches||3;
   const g = (S.tick&&S.tick.pnl&&S.tick.pnl.rolling_guard) || k.rolling_guard || rk.rolling_guard || {};
   const resume = L.phase==="COOLDOWN" ? (L.resume_et ? "resumes "+L.resume_et+" ("+countdown(L.cooldown_until)+")" : countdown(L.cooldown_until)) : (bc+"/"+mb+" breaches");
-  const phaseSub = L.phase==="COOLDOWN" ? resume : (L.phase && String(L.phase).startsWith("STOPPED") ? (L.reason||"session stop") : (modeTxt+" · size "+L.size_mult+"× Kelly · "+bc+"/"+mb));
+  const rec = L.recover_peak!=null ? (" · restore 1.0× above peak +$"+Number(L.recover_peak).toFixed(2)) : "";
+  const phaseSub = L.phase==="COOLDOWN" ? resume : (L.phase && String(L.phase).startsWith("STOPPED") ? (L.reason||"session stop") : (L.phase==="REDUCED" ? ("reduced · size "+L.size_mult+"× Kelly"+rec) : (modeTxt+" · size "+L.size_mult+"× Kelly · "+bc+"/"+mb)));
   const gCushion = g.to_trigger_usd==null ? "—" : (g.triggered ? "TRIGGERED" : usd(g.to_trigger_usd)+" to trigger");
   const gSub = g.hwm_equity==null ? "trailing 24h HWM vs equity" : ("HWM "+usd(g.hwm_equity)+" · DD "+spct(g.drawdown_pct_actual,1)+" · trip @ "+usd(g.trigger_equity));
   return kpi(`Session P&L (${wLabel})`, susd(L.pnl), cls(L.pnl), `start ${usd(L.start_equity)}`)
     + kpi(`Target +${pct(L.target_pct,2)}`, usd(L.target_equity), L.phase==="TRADING"?"":"cy", `${L.phase==="TRADING"?"to go "+usd(L.target_usd-L.pnl):"hit"} · ${esc((L.target_info||"").split(":")[0])}`)
     + kpi("Session peak", susd(L.peak_usd), cls(L.peak_usd), `peak equity ${usd(L.peak_equity)}`)
     + kpi(`Session floor (${pct(S.tick&&S.tick.controls&&S.tick.controls.effective?S.tick.controls.effective.lock_ratio:0.7,0)} of peak)`, L.floor_usd==null?"—":susd(L.floor_usd), L.floor_usd==null?"mut":"amb", L.floor_usd==null?"locks when target is hit":`floor equity ${usd(L.floor_equity)} · cushion ${usd(L.pnl-L.floor_usd)}`)
-    + kpi("Risk phase", esc(ph), (ph==="SESSION STOP"||ph==="HALT")?"neg":(ph==="COOLDOWN"||ph==="LOCKED-HALF")?"amb":"pos", esc(String(phaseSub).slice(0,80)))
+    + kpi("Risk phase", esc(ph), (ph==="SESSION STOP"||ph==="HALT")?"neg":(ph==="COOLDOWN"||ph==="LOCKED-HALF"||ph==="REDUCED")?"amb":"pos", esc(String(phaseSub).slice(0,80)))
     + kpi("Floor breaches", bc+"/"+mb, bc>=mb?"neg":bc>0?"amb":"", L.phase==="COOLDOWN"?("cooldown · "+resume): (L.phase==="STOPPED_SESSION"?"session stop":"resets at midnight ET"))
     + kpi("Rolling guard", gCushion, g.triggered?"neg":"mut", gSub);
 }
@@ -596,13 +599,35 @@ function renderBlotter(){
 function renderOpens(){
   const L = S.ledger; if (!L) return;
   const o = L.open_positions||[];
-  document.querySelector("#opens thead").innerHTML = `<tr><th>Entered ET</th><th>Market</th><th>Side</th><th class="n">Entry</th><th class="n">Ct</th><th class="n">Stake</th><th class="n">Bid now</th><th class="n">uPnL</th><th>Settles ET</th><th class="n">Left</th></tr>`;
+  const marks = ((S.tick||{}).open_positions)||[];
+  const markOf = r => marks.find(x => x.id===r.id || (x.market_slug===r.market && x.side===r.side)) || {};
+  document.querySelector("#opens thead").innerHTML = `<tr><th>Entered ET</th><th>Market</th><th>Side</th><th class="n">Entry</th><th class="n">Ct</th><th class="n">Stake</th><th class="n">Bid</th><th class="n">Sell EV</th><th class="n">Hold EV</th><th class="n">uPnL</th><th>Decision</th><th>Settles ET</th></tr>`;
   const now = (S.tick||{}).ts_unix || Date.now()/1000;
-  document.querySelector("#opens tbody").innerHTML = o.map(r=>{ const g = ((S.tick||{}).grid||[]).find(x=>x.slug===r.market)||{}; const bid = r.side==="up"?g.up_bid:g.down_bid; const u = num(bid)==null?null:r.contracts*bid-r.stake_usd;
-    return `<tr><td>${esc(r.time_et)}</td><td>${esc((r.asset||"").toUpperCase())} ${esc(r.horizon)}</td><td class="${r.side==="up"?"pos":"neg"}">${esc(r.side.toUpperCase())}</td><td class="n">${cents(r.entry_price)}</td><td class="n">${(+r.contracts).toFixed(2)}</td><td class="n">${usd(r.stake_usd)}</td><td class="n">${cents(bid)}</td><td class="n ${cls(u)}">${susd(u)}</td><td>${esc(r.settle_time_et)}</td><td class="n">${dur((r.settle_ts||0)-now)}</td></tr>`; }).join("") || `<tr><td colspan="10" class="mut">No open positions.</td></tr>`;
+  document.querySelector("#opens tbody").innerHTML = o.map(r=>{ const g = ((S.tick||{}).grid||[]).find(x=>x.slug===r.market)||{}; const mk=markOf(r);
+    const bid = mk.bid!=null?mk.bid:(r.side==="up"?g.up_bid:g.down_bid);
+    const u = num(bid)==null?null:r.contracts*bid-r.stake_usd;
+    const dec = mk.action? (mk.action.toUpperCase()+(mk.rule? " · "+mk.rule:"")) : "—";
+    const why = mk.reason||"";
+    return `<tr><td>${esc(r.time_et)}</td><td>${esc((r.asset||"").toUpperCase())} ${esc(r.horizon)}</td><td class="${r.side==="up"?"pos":"neg"}">${esc(r.side.toUpperCase())}</td><td class="n">${cents(r.entry_price)}</td><td class="n">${(+r.contracts).toFixed(2)}</td><td class="n">${usd(r.stake_usd)}</td><td class="n">${cents(bid)}</td><td class="n">${mk.sell_ev==null?"—":cents(mk.sell_ev)}</td><td class="n">${mk.hold_ev==null?"—":cents(mk.hold_ev)}</td><td class="n ${cls(u)}">${susd(u)}</td><td title="${esc(why)}">${esc(dec)}</td><td>${esc(r.settle_time_et)} · ${dur((r.settle_ts||0)-now)}</td></tr>`; }).join("") || `<tr><td colspan="12" class="mut">No open positions.</td></tr>`;
   document.getElementById("openInfo").textContent = `${o.length} open · exposure ${usd(L.kpis.open_exposure)}`;
+  renderExits();
 }
-const EV_KINDS = ["decision","fill","settle","blocked","reject","control","flatten","halt","system"];
+function renderExits(){
+  const rows = ((S.tick||{}).exits)||[];
+  const elH = document.querySelector("#exits thead"); const elB = document.querySelector("#exits tbody");
+  if (!elH || !elB) return;
+  elH.innerHTML = `<tr><th>Time ET</th><th>Market</th><th>Side</th><th>Kind</th><th class="n">P&amp;L</th><th>Reason</th></tr>`;
+  elB.innerHTML = rows.map(r=>{
+    const t = r.ts? tET(r.ts): "—";
+    const kind = r.shadow? "SHADOW":"EXIT";
+    const mkt = ((r.slug||"").split("-")[0]||"").replace("cpc","") + " " + (r.horizon||"");
+    return `<tr><td>${esc(t)}</td><td>${esc((r.slug||"").replace(/^cpc(xrp|eth|sol)?-?/,"").slice(0,40))}</td><td class="${r.side==="up"?"pos":"neg"}">${esc((r.side||"").toUpperCase())}</td><td>${kind}</td><td class="n ${cls(r.pnl_usd)}">${susd(r.pnl_usd)}</td><td class="wrap" title="${esc(r.reason||"")}">${esc((r.reason||"").slice(0,140))}</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="mut">No exit decisions yet.</td></tr>`;
+  const nSh = rows.filter(r=>r.shadow).length;
+  const info = document.getElementById("exitInfo");
+  if (info) info.textContent = `${rows.length} logged` + (nSh? ` · ${nSh} shadow`: "");
+}
+const EV_KINDS = ["decision","fill","settle","exit","blocked","reject","control","flatten","halt","system"];
 function renderEvFilter(){
   const el = document.getElementById("evFilter");
   el.innerHTML = EV_KINDS.map(k=>`<button data-k="${k}" class="${S.evKinds.has(k)?"on":""}">${k}</button>`).join("") + `<input id="evSearch" placeholder="search…" value="${esc(S.evSearch)}">`;

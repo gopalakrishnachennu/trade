@@ -1,19 +1,31 @@
-"""Session profit lock with escalating cooldowns.
+"""Session profit lock with escalating cooldowns or continuous reduced size.
 
 Fixed mode (legacy): stop new entries once realized session P&L >= target or <= -loss limit.
 
-Profit-lock mode (default):
-  1. TRADING: normal size until realized session P&L reaches the initial target.
-  2. LOCKED (dashboard: LOCKED-HALF): keep trading at locked_size_mult x Kelly.
-     A floor of lock_ratio x peak session gain (relative to the current segment
-     baseline) is locked in and ratchets up only.
-  3. COOLDOWN: a floor breach pauses new entries for cooldown_minutes[n-1]
-     minutes (default 60, then 120). After the cooldown, the bot resumes at
-     locked_size_mult x Kelly with the floor re-armed from current session
-     P&L (peak tracking restarts from that baseline).
-  4. SESSION STOP: the max_breaches-th floor breach (default 3) or the session
-     -loss-limit stops new entries for the rest of the session. Open positions
-     still settle. Everything resets at the session boundary (default: midnight ET).
+Profit-lock mode (default), with lock_mode:
+  cooldown (default):
+    1. TRADING: normal size until realized session P&L reaches the initial target.
+    2. LOCKED (dashboard: LOCKED-HALF): keep trading at locked_size_mult x Kelly.
+       A floor of lock_ratio x peak session gain (relative to the current segment
+       baseline) is locked in and ratchets up only.
+    3. COOLDOWN: a floor breach pauses new entries for cooldown_minutes[n-1]
+       minutes (default 60, then 120). After the cooldown, the bot resumes at
+       locked_size_mult x Kelly with the floor re-armed from current session
+       P&L (peak tracking restarts from that baseline).
+    4. SESSION STOP: the max_breaches-th floor breach (default 3) or the session
+       -loss-limit stops new entries for the rest of the session.
+  reduce:
+    Same target and floor ratchet, but a floor breach does not pause entries.
+    Size follows reduce_mults (default 0.5× then 0.25×, floored at reduce_min_mult).
+    The floor is re-armed from current session P&L. Full size (1.0×) is restored
+    once session P&L makes a new peak above the pre-breach high. The session
+    -loss-limit still stops entries; breach-count does not session-stop.
+  off:
+    No target / floor / cooldown. The session -loss-limit still stops entries.
+
+The rolling 24h 10% HWM HALT is independent (in risk.py).
+
+Open positions still settle. Everything resets at the session boundary (default: midnight ET).
 
 The state is a pure function of the session's settlements plus `now`, so a
 restart reproduces it exactly and it cannot go stale. Settlements that share
@@ -55,6 +67,9 @@ class LockParams:
     min_days: int = 3
     max_breaches: int = 3
     cooldown_minutes: tuple[int, ...] = DEFAULT_COOLDOWNS
+    lock_mode: str = "cooldown"          # cooldown | reduce | off
+    reduce_mults: tuple[float, ...] = (0.5, 0.25)
+    reduce_min_mult: float = 0.25
 
 
 def _cooldowns(raw) -> tuple[int, ...]:
@@ -62,6 +77,36 @@ def _cooldowns(raw) -> tuple[int, ...]:
         out = tuple(max(1, int(x)) for x in raw)
         return out or DEFAULT_COOLDOWNS
     return DEFAULT_COOLDOWNS
+
+
+def _lock_mode(raw) -> str:
+    v = str(raw or "cooldown").strip().lower()
+    return v if v in ("cooldown", "reduce", "off") else "cooldown"
+
+
+def _reduce_mults(raw) -> tuple[float, ...]:
+    if isinstance(raw, (list, tuple)) and raw:
+        out = tuple(max(0.05, min(1.0, float(x))) for x in raw)
+        return out or (0.5, 0.25)
+    return (0.5, 0.25)
+
+
+def _reduce_min(raw) -> float:
+    try:
+        return max(0.05, min(1.0, float(raw)))
+    except (TypeError, ValueError):
+        return 0.25
+
+
+def reduce_size_mult(p: "LockParams", step: int) -> float:
+    """Size after `step` unrecovered floor breaches in reduce mode (step >= 1)."""
+    floor = _reduce_min(p.reduce_min_mult)
+    mults = p.reduce_mults or (0.5, 0.25)
+    if step <= 0:
+        return 1.0
+    if step <= len(mults):
+        return max(floor, float(mults[step - 1]))
+    return floor
 
 
 def params_from_cfg(cfg) -> LockParams:
@@ -72,6 +117,9 @@ def params_from_cfg(cfg) -> LockParams:
         lookback_days=cfg.adaptive_lookback_days, min_days=cfg.adaptive_min_days,
         max_breaches=int(getattr(cfg, "max_breaches", 3) or 3),
         cooldown_minutes=_cooldowns(getattr(cfg, "cooldown_minutes", DEFAULT_COOLDOWNS)),
+        lock_mode=_lock_mode(getattr(cfg, "lock_mode", "cooldown")),
+        reduce_mults=_reduce_mults(getattr(cfg, "reduce_mults", (0.5, 0.25))),
+        reduce_min_mult=_reduce_min(getattr(cfg, "reduce_min_mult", 0.25)),
     )
 
 
@@ -153,12 +201,17 @@ class LockState:
     segment_base_usd: float = 0.0
     last_resume_at: Optional[float] = None
     breaches: list = field(default_factory=list)
+    lock_mode: str = "cooldown"
+    recover_peak: Optional[float] = None   # pre-breach session peak; beat this to restore 1.0×
+    reduce_step: int = 0                   # unrecovered breaches in the current reduce segment
+    recovered: bool = False                # LOCKED at 1.0× after a new peak
 
     @property
     def display_phase(self) -> str:
         return {
             "TRADING": "TRADING",
-            "LOCKED": "LOCKED-HALF",
+            "LOCKED": "TRADING" if self.recovered or self.size_mult >= 1.0 - 1e-12 else "LOCKED-HALF",
+            "REDUCED": "REDUCED",
             "COOLDOWN": "COOLDOWN",
             "STOPPED_LOSS": "SESSION STOP",
             "STOPPED_SESSION": "SESSION STOP",
@@ -188,8 +241,9 @@ def evaluate(p: LockParams, start_equity: float, settles: Iterable[tuple[float, 
     st = LockState(
         mode=p.mode, phase="TRADING", start_equity=start_equity, target_pct=tpct,
         target_usd=round(target, 2), loss_limit_usd=round(loss, 2), target_info=target_info,
-        max_breaches=max_b,
+        max_breaches=max_b, lock_mode=_lock_mode(getattr(p, "lock_mode", "cooldown")),
     )
+    style = st.lock_mode
     batches: dict[float, float] = {}
     for ts, pnl in settles:
         batches[float(ts or 0)] = batches.get(float(ts or 0), 0.0) + float(pnl or 0.0)
@@ -225,6 +279,22 @@ def evaluate(p: LockParams, start_equity: float, settles: Iterable[tuple[float, 
         st.breach_count += 1
         n = st.breach_count
         rec = {"ts": ts, "pnl": round(cum, 2), "n": n, "floor": st.floor_usd, "peak": st.peak_usd}
+        if style == "reduce":
+            st.reduce_step = int(st.reduce_step or 0) + 1
+            st.phase = "REDUCED"
+            st.size_mult = reduce_size_mult(p, st.reduce_step)
+            st.recover_peak = max(float(st.recover_peak or 0.0), float(st.peak_usd or 0.0))
+            st.recovered = False
+            st.segment_base_usd = cum
+            st.peak_usd = cum
+            st.floor_usd = None
+            st.last_resume_at = ts
+            _ratchet(ts)
+            rec["action"] = "reduce"
+            rec["size_mult"] = st.size_mult
+            rec["recover_peak"] = st.recover_peak
+            st.breaches.append(rec)
+            return
         if n >= max_b:
             st.phase, st.stopped_at = "STOPPED_SESSION", ts
             rec["action"] = "session_stop"
@@ -247,18 +317,34 @@ def evaluate(p: LockParams, start_equity: float, settles: Iterable[tuple[float, 
         if cum - 1e-9 <= -loss:
             st.phase, st.stopped_at = "STOPPED_LOSS", ts
             return
-        if p.mode == FIXED:
+        if p.mode == FIXED or style == "off":
             return
         if st.phase == "TRADING" and cum + 1e-9 >= target:
             st.phase, st.locked_at = "LOCKED", ts
             st.size_mult = p.locked_size_mult
+            st.recovered = False
             st.segment_base_usd = 0.0
             st.peak_usd = max(st.peak_usd, cum)
             _ratchet(ts)
             return
+        if st.phase == "REDUCED":
+            st.peak_usd = max(st.peak_usd, cum)
+            _ratchet(ts)
+            if st.recover_peak is not None and cum + 1e-9 > st.recover_peak:
+                st.phase = "LOCKED"
+                st.size_mult = 1.0
+                st.recovered = True
+                st.reduce_step = 0
+                st.last_resume_at = ts
+                return
+            if st.floor_usd is not None and cum + 1e-9 <= st.floor_usd and ts != st.locked_at and ts != st.last_resume_at:
+                _breach(ts)
+            return
         if st.phase == "LOCKED":
             st.peak_usd = max(st.peak_usd, cum)
             _ratchet(ts)
+            if st.recovered and st.recover_peak is not None:
+                st.size_mult = 1.0 if cum + 1e-9 > st.recover_peak else 1.0
             if st.floor_usd is not None and cum + 1e-9 <= st.floor_usd and ts != st.locked_at and ts != st.last_resume_at:
                 _breach(ts)
 
@@ -291,8 +377,11 @@ def evaluate(p: LockParams, start_equity: float, settles: Iterable[tuple[float, 
         return st
 
     if st.phase == "LOCKED":
-        st.size_mult = p.locked_size_mult
+        st.size_mult = 1.0 if st.recovered else p.locked_size_mult
         st.reason = None
+    elif st.phase == "REDUCED":
+        st.size_mult = reduce_size_mult(p, st.reduce_step)
+        st.reason = None  # must not block new entries
     elif st.phase == "COOLDOWN":
         st.size_mult = p.locked_size_mult
         st.reason = (
@@ -317,6 +406,9 @@ def describe(st: LockState) -> str:
     if st.phase == "LOCKED":
         return (f"profit lock: target hit, floor +${st.floor_usd:.2f} locked (peak +${st.peak_usd:.2f}), "
                 f"trading at {st.size_mult:.2g}x size, breaches {st.breach_count}/{st.max_breaches}")
+    if st.phase == "REDUCED":
+        return (f"reduced size {st.size_mult:.2g}x after floor breach {st.breach_count} "
+                f"(floor +${st.floor_usd:.2f}, recover above +${st.recover_peak:.2f}; pnl=${st.pnl:.2f})")
     if st.phase == "COOLDOWN":
         return st.reason or f"cooldown until {fmt_et(st.cooldown_until)}"
     return st.reason or st.phase

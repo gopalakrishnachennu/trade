@@ -34,12 +34,16 @@ def f(x):
 
 def to_sig(r, cfg_min_edge):
     reasons = [x.strip() for x in (r.get("reasons") or "").split(" | ") if x.strip()]
-    dq_ok = all(x.startswith("min_edge_after_fees") for x in reasons) and f(r.get("model_prob")) is not None and f(r.get("ask"))
+    dq_ok = (all(x.startswith(("min_edge_after_fees", "ask_bounds")) for x in reasons)
+             and f(r.get("model_prob")) is not None and f(r.get("ask")))
+    ask_ok = not any(x.startswith("ask_bounds") for x in reasons)
     edge = f(r.get("edge_after_fees"))
     checks = [{"name": "data_quality", "passed": bool(dq_ok)},
+              {"name": "ask_bounds", "passed": ask_ok},
               {"name": "min_edge_after_fees", "passed": edge is not None and edge >= cfg_min_edge, "value": edge}]
     return {"edge_after_fees": edge, "model_prob": f(r.get("model_prob")), "ask": f(r.get("ask")),
-            "seconds_remaining": f(r.get("seconds_remaining")), "horizon": r.get("horizon"), "rule_checks": checks}
+            "spread": f(r.get("spread")), "seconds_remaining": f(r.get("seconds_remaining")),
+            "horizon": r.get("horizon"), "rule_checks": checks}
 
 
 def pf_and_dd(pnls: list[float]) -> tuple[str, float]:
@@ -93,9 +97,32 @@ def outcomes_from_rows(rows: list[dict], tz_name: str = DEFAULT_TZ) -> tuple[dic
     return outcome, settle_ts_map
 
 
+def official_outcomes(data_dir: Path) -> dict[str, str]:
+    """Settled results from data/outcomes.csv (+ archives), written by outcomes.OutcomeRecorder.
+
+    These are the official settlement averages, so they override the
+    spot-near-close proxy, which mislabels ~3% of markets (the close finishes).
+    """
+    import csv as _csv
+    out: dict[str, str] = {}
+    files = sorted(Path(data_dir).glob("archive/*/outcomes.csv")) + [Path(data_dir) / "outcomes.csv"]
+    for p in files:
+        if not p.is_file():
+            continue
+        try:
+            with p.open(newline="") as fh:
+                for r in _csv.DictReader(fh):
+                    if r.get("market_slug") and r.get("result") in ("up", "down"):
+                        out[r["market_slug"]] = r["result"]
+        except Exception:
+            continue
+    return out
+
+
 def load_tape(data_dir: Path, tz_name: str = DEFAULT_TZ) -> tuple[list[dict], dict[str, str], dict[str, float]]:
     rows = load_eval_rows(eval_csv_paths(data_dir))
     outcome, settle = outcomes_from_rows(rows, tz_name)
+    outcome.update(official_outcomes(data_dir))
     return rows, outcome, settle
 
 
@@ -330,6 +357,7 @@ def cached_gate_walkforward(data_dir: Path, cfg=None, *, force: bool = False,
     if not rows:
         return {}
     outcome, settle = outcomes_from_rows(rows, tz_name)
+    outcome.update(official_outcomes(data_dir))
     tick_paths = pat.paths_from_eval_rows(rows, tz_name)
     strategies: dict[str, dict] = {}
     for name in strat.names():

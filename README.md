@@ -40,6 +40,7 @@ Production runs on a DigitalOcean droplet behind Caddy (HTTPS) as two systemd se
 | [INVARIANTS.md](INVARIANTS.md) | What must never change |
 | [SECURITY.md](SECURITY.md) | Token auth, secrets handling, threat model, what is public |
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
+| [docs/EDGE_RESEARCH.md](docs/EDGE_RESEARCH.md) | What the stored data says about edge, the rules and maths, and how to re-test with `scripts/edge_report.py` |
 | [docs/POLYMARKET_US.md](docs/POLYMARKET_US.md) | Research notes on Polymarket US markets, settlement and fees |
 | [docs/LEGACY_RUN_MODES.md](docs/LEGACY_RUN_MODES.md) | The older single-process bot and tunnel scripts |
 

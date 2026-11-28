@@ -43,12 +43,14 @@ class PaperExecutor:
         self.state = state
         self.cash = cfg.starting_cash
 
-    def try_fill(self, signal: Signal, market: Market, pattern_mult: float = 1.0) -> Optional[PaperOrder]:
+    def try_fill(self, signal: Signal, market: Market, pattern_mult: float = 1.0, stake_usd: float = 0.0) -> Optional[PaperOrder]:
         tz = self.cfg.timezone
         now = datetime.now(timezone.utc)
+        lock = self.risk.lock_state(self.state)
         contracts, cost, fee = size_order(
             signal, market, self.cash, self.cfg,
-            self.risk.size_multiplier(self.state), pattern_mult=pattern_mult,
+            self.risk.size_multiplier(self.state), pattern_mult=pattern_mult, stake_usd=stake_usd,
+            session_pnl=getattr(lock, "pnl", None),
         )
         if contracts <= 0:
             log.info(
@@ -56,7 +58,7 @@ class PaperExecutor:
                 market.slug, signal.side, market.horizon, signal.edge_after_fees, signal.ask, self.cash,
             )
             return None
-        reason = self.risk.allow(self.state, market.slug, cost, self.cash)
+        reason = self.risk.allow(self.state, market.slug, cost, self.cash, asset=market.asset, side=signal.side)
         order = PaperOrder(
             id=str(uuid.uuid4()),
             ts=_ts(tz, now),
@@ -76,7 +78,7 @@ class PaperExecutor:
         if reason:
             # Do not persist recurring risk blocks (already in the market / at
             # the concurrent cap) — they fire every poll and drown the trade log.
-            recurring = reason.startswith("already have an open position") or reason.startswith("max concurrent")
+            recurring = reason.startswith("already have an open position") or reason.startswith("max ")
             if recurring:
                 log.debug("paper skip %s: %s", market.slug, reason)
                 return None
@@ -138,3 +140,61 @@ class PaperExecutor:
                 order.market_slug, order.side, settle_px, strike, order.result, pnl, self.cash,
             )
         return settled
+
+    def close_for_exit(self, order, fill, reason: str, now_iso: str):
+        """Sell some or all of an open paper position at the bid, charging the exit fee once.
+
+        Full exit mutates `order` to settled. A partial fill writes a child settled
+        order and shrinks this one in place. Returns the settled (child or self) order.
+        """
+        import uuid
+        from .models import PaperOrder
+
+        qty = float(fill.contracts)
+        if qty <= 1e-12 or fill.vwap is None:
+            return None
+        cost_ct = (order.cost_usd / order.contracts) if order.contracts else 0.0
+        fee_ct = (order.fee_usd / order.contracts) if order.contracts else 0.0
+        exit_cost = cost_ct * qty
+        payout = float(fill.proceeds_usd)
+        pnl = payout - exit_cost
+        leftover = float(order.contracts) - qty
+        note = (f"exited at bid {fill.vwap:.3f} ({reason}) at {now_iso}")
+
+        if leftover <= 1e-9:
+            order.status = "settled"
+            order.settlement_price = fill.vwap
+            order.result = "win" if pnl > 0 else "loss"
+            order.payout_usd = payout
+            order.pnl_usd = pnl
+            order.reject_reason = note
+            self.cash += payout
+            self.risk.register_settle(self.state, order)
+            self.store.update_order(order)
+            return order
+
+        child = PaperOrder(
+            id=str(uuid.uuid4()), ts=order.ts, market_slug=order.market_slug,
+            asset=order.asset, horizon=order.horizon, side=order.side,
+            contracts=qty, price=order.price, fee_usd=fee_ct * qty + float(fill.fee_usd),
+            cost_usd=exit_cost, model_prob=order.model_prob, edge_after_fees=order.edge_after_fees,
+            price_to_beat=order.price_to_beat, window_end=order.window_end,
+            status="settled", settlement_price=fill.vwap,
+            result="win" if pnl > 0 else "loss", payout_usd=payout, pnl_usd=pnl,
+            reject_reason=f"partial {note}",
+        )
+        order.contracts = leftover
+        order.cost_usd = cost_ct * leftover
+        order.fee_usd = fee_ct * leftover
+        self.cash += payout
+        self.store.update_order(order)
+        self.store.write_order(child)
+        # Parent stays open (same id). Credit only the child's realized P&L.
+        self.state.realized_pnl = float(self.state.realized_pnl or 0.0) + pnl
+        from .risk import settle_time
+        st = settle_time(child, self.cfg.timezone)
+        if self.state.all_settles is not None:
+            self.state.all_settles.append((st, pnl))
+        else:
+            self.state.settles = list(self.state.settles or []) + [(st, pnl)]
+        return child

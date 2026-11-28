@@ -164,6 +164,9 @@ def gate(metrics: dict[str, dict], active: str, candidate: Optional[str], settin
     if candidate == active:
         add("candidate differs from active", False, f"{candidate} is already active")
         return {"passed": False, "checks": checks}
+    if candidate in strat.SHADOW_ONLY:
+        add("candidate may drive the main book", False, f"{candidate} is shadow-only (INVARIANTS 6b)")
+        return {"passed": False, "checks": checks}
     c = metrics[candidate]["metrics"]
     a = metrics.get(active, {}).get("metrics") or {}
     add(f"≥ {settings['min_trades']} settled trades", c.get("trades", 0) >= settings["min_trades"],

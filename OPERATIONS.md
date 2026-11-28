@@ -155,3 +155,21 @@ All learning layers default to **shadow** and can be flipped from Controls (Term
         --data /opt/polymarket-bot/data
 
 - Learning backfill and calibration refresh run in the execution process on startup, **after** `HeartbeatKeeper` has started (the watchdog's first-beat grace is 8s; ingesting ~48k evaluations can take longer). They must not trip HALT; if they fail, check `data/runtime/events.jsonl` and the execution log. Rollback is the same as any other deploy (code-only tarball + the pre-deploy full backup).
+
+
+## Position exits (paper)
+
+Open paper positions are re-scored every execution tick. The switch is `exits.mode` in `strategies/default.yaml`, also exposed as the **Position exits** control (`off` / `shadow` / `active`):
+
+- `off` — hold every position to official settlement (the 60-second index average).
+- Live default after the 2026-11-25 replay: **shadow / p_collapse**. Only model-P collapse beat hold-to-settle on favorite P&L (+$4.68) with better drawdown, but the edge is thinner than bid-reconstruction error, so we log would-exits until `data/quotes.csv` can confirm it. Flip to `active` in Controls only after that.
+- `shadow` — log would-exit decisions and counterfactual P&L; do not sell.
+- `active` — sell at the best bid, walking visible depth, charging the official Polymarket taker fee (`Θ × C × p × (1 − p)`) once on the exit. A thin book can partial-fill; the rest stays open.
+
+**Fail-closed rules (always):** never auto-exit on a stale book or index (default 8s); never auto-exit during a HALT (hold to settlement; the operator Flatten button still works); if there is no bid, hold to settlement. A minimum hold (30s) and per-contract hysteresis stop churn. After an exit, a re-entry in the *same* window is allowed only after a cooldown and a fresh edge, and never on the opposite side (no flip-flop).
+
+The session −10% loss limit, rolling 24h 10% HWM HALT, `lock_mode: reduce`, and the max-2 same-direction cap are unchanged. An exit frees a cap slot and returns cash; new entries still respect reduced Kelly and the cap.
+
+Historical bid data was not stored before this change. Replay reconstructs bids from evaluation `ask` + `spread` (or `1 − other-side ask`) at the throttled evaluation cadence. That is coarser than a live 1–2s book and has no depth — treat those numbers as an upper bound on how well exits would have done. Live quotes now go to `data/quotes.csv`.
+
+Rollback is the same as any other deploy (code tarball + the pre-deploy full backup). To disable exits immediately, set Position exits to `off` in Controls (or `exits.mode: off` in yaml) — no restart required for the control overlay.

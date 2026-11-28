@@ -292,7 +292,7 @@ def crosses_bucket_for(n: Optional[int]) -> str:
 ENTRY_FEATURE_KEYS = (
     "mom_1m", "mom_3m", "mom_window", "strike_cross_count",
     "drift_dir", "signed_drift", "mom_1m_bucket", "mom_3m_bucket",
-    "mom_window_bucket", "crosses_bucket",
+    "mom_window_bucket", "crosses_bucket", "btc_lead_mom",
 )
 
 
@@ -376,7 +376,53 @@ def paths_from_eval_rows(rows: Any, tz_name: str = "America/New_York") -> dict[s
     return {k: sorted(v.items()) for k, v in acc.items()}
 
 
+def btc_lead_mom(index_ticks: Any, *, now_ts: float, side: str, lag_s: float = 10.0) -> Optional[float]:
+    """Signed BTC log-return over the last `lag_s` seconds, aligned to the trade side.
+
+    Positive means BTC already moved the way this side would win. Missing coverage
+    returns None so numeric rules do not match. No lookahead: only ticks at or before now.
+    """
+    if not index_ticks or now_ts is None:
+        return None
+    series = None
+    if isinstance(index_ticks, dict):
+        series = index_ticks.get("btc") or index_ticks.get("BTC")
+    if not series:
+        return None
+    pts = []
+    for p in series:
+        if isinstance(p, dict):
+            t, px = p.get("ts"), p.get("close") or p.get("price")
+        else:
+            t, px = getattr(p, "ts", None), getattr(p, "close", None)
+        try:
+            t, px = float(t), float(px)
+        except (TypeError, ValueError):
+            continue
+        if t <= now_ts + 1e-9 and px > 0:
+            pts.append((t, px))
+    if len(pts) < 2:
+        return None
+    pts.sort()
+    t0 = now_ts - float(lag_s)
+    # last tick at or before now, last tick at or before t0
+    p_now = pts[-1]
+    p_then = None
+    for t, px in pts:
+        if t <= t0 + 1e-9:
+            p_then = (t, px)
+        else:
+            break
+    if p_then is None or p_now[0] - p_then[0] < 0.5 * lag_s:
+        return None
+    import math
+    ret = math.log(p_now[1] / p_then[1])
+    sign = 1.0 if str(side).lower() == "up" else (-1.0 if str(side).lower() == "down" else 1.0)
+    return round(ret * sign, 6)
+
+
 def extract_features(
+
     row: Any,
     *,
     ts: Any = None,
@@ -384,6 +430,7 @@ def extract_features(
     cfg=None,
     strategy: Optional[str] = None,
     ticks: Any = None,
+    index_ticks: Any = None,
 ) -> dict[str, Any]:
     """Extract normalized pattern features from a Signal, signal dict, PaperOrder, or eval row."""
     g = (lambda k, d=None: row.get(k, d)) if isinstance(row, dict) else (lambda k, d=None: getattr(row, k, d))
@@ -465,6 +512,9 @@ def extract_features(
         feat.setdefault("mom_3m_bucket", mom_bucket_for(feat.get("mom_3m")))
         feat.setdefault("mom_window_bucket", mom_bucket_for(feat.get("mom_window")))
         feat.setdefault("crosses_bucket", crosses_bucket_for(feat.get("strike_cross_count")))
+    lead = btc_lead_mom(index_ticks, now_ts=float(feat["ts_unix"]), side=side, lag_s=10)
+    if lead is not None:
+        feat["btc_lead_mom"] = lead
     return feat
 
 

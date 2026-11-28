@@ -50,8 +50,10 @@ class TestPatternModePerStrategy(unittest.TestCase):
         self.assertEqual(cfg.pattern_mode, "shadow")
         self.assertEqual(cfg.pattern_mode_for("baseline"), "shadow")
         self.assertEqual(cfg.pattern_mode_for("late_window"), "shadow")
-        self.assertEqual(cfg.pattern_mode_for("high_conviction"), "active")
-        self.assertEqual(cfg.pattern_mode_for("favorite"), "active")
+        # 2026-11-28: frozen to shadow until official outcomes cover 1,000+ trades.
+        self.assertEqual(cfg.pattern_mode_for("high_conviction"), "shadow")
+        self.assertEqual(cfg.pattern_mode_for("favorite"), "shadow")
+        self.assertEqual(cfg.pattern_mode_for("favorite_band"), "shadow")
         self.assertEqual(cfg.pattern_mode_for(None), "shadow")
         self.assertEqual(cfg.bandit_mode, "shadow")
         self.assertEqual(cfg.calibration_mode, "shadow")
@@ -96,6 +98,7 @@ class TestRuleDemoteThreshold(unittest.TestCase):
             # 20 trades: candidate worse than champ by $25 (> $20 margin)
             book = {
                 "trades": 20,
+                "applied": 20,
                 "pnl": -40.0,
                 "champ_pnl": -15.0,
                 "max_dd": -40.0,

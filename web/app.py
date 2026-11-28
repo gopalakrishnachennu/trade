@@ -176,6 +176,14 @@ def risk_state(system: str, system_reason: str, halt: dict, pnl: dict, controls:
             f"locked ({lock.get('peak_usd', 0) and round(100 * (lock.get('floor_usd') or 0) / lock['peak_usd'])}% of peak +${lock.get('peak_usd', 0):.2f}); "
             f"trading at {lock.get('size_mult', 1):g}× Kelly; breaches {bc}/{mb}"
         ), **overlay}
+    if phase == "REDUCED":
+        rec = lock.get("recover_peak")
+        rec_txt = (f"; full size restores once session P&L makes a new peak above +${rec:.2f}"
+                   if rec is not None else "")
+        return {"state": "REDUCED", "reason": (
+            f"floor breach {lock.get('breach_count') or 0}; trading at {lock.get('size_mult', 1):g}× Kelly"
+            f"{rec_txt}"
+        ), **overlay}
     return {"state": "TRADING", "reason": "entries allowed when a market passes every rule", **overlay}
 
 
