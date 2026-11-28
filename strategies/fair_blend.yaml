@@ -1,0 +1,184 @@
+# fair_blend: model + market blend (docs/MODEL.md). Paper only.
+#
+# Decision rule (all must hold):
+#   p      = sigmoid(b*logit(mid) + c*logit(P_spot))      per-horizon b, c in models/fair_v2.json
+#   cost   = ask + 0.095*ask*(1-ask)                       taker fee per contract
+#   edge   = p - cost  >= min_edge_by_horizon[h]           only 1h is enabled (see research note)
+#   book   = up_ask + down_ask >= 1                        real two-sided book
+#
+# Backtest (Nov 18-27, daily walk-forward, +1c slippage, consistent books only):
+#   1h, edge >= 0.06: 51 trades, +13c +/- 4.6c per contract, 5/7 days positive.
+#   That is a small sample with a threshold picked after looking at the data, so the
+#   live paper run is the real test. 5m/15m showed no edge (blend Brier no better than
+#   the market's), so their thresholds are set out of reach; they are still evaluated
+#   and logged for evidence.
+name: fair_blend
+description: >
+  Edge-after-fees taker on Polymarket US crypto Up/Down 5m/15m/1h windows,
+  using the official CF Benchmarks index via the public Asset Prices API.
+
+discovery:
+  assets: [btc, eth, sol, xrp]
+  horizons: [5m, 15m, 1h]
+  market_type: ASSET_PRICE_MARKET_TYPE_UP_DOWN
+  refresh_seconds: 15
+  category: crypto
+
+fees:
+  # Standard formula: fee = theta * contracts * p * (1-p), banker's rounded to cents.
+  # Conservative default: retail Tier 1 (app) coefficient 0.095.
+  # API taker promo through 2026-12-31: 0.0695 with a 70% rebate — not assumed here.
+  theta: 0.095
+  assume_taker: true
+
+volatility:
+  lookback_seconds: 900
+  annualized_floor:
+    btc: 0.40
+    eth: 0.50
+    sol: 0.70
+    xrp: 0.70
+  annualized_ceiling:
+    btc: 1.50
+    eth: 1.80
+    sol: 2.50
+    xrp: 2.50
+
+rules:
+  min_edge_after_fees: 0.06
+  min_edge_by_horizon: {5m: 0.99, 15m: 0.99}   # 1h uses min_edge_after_fees (dashboard-editable)
+  require_consistent_book: true
+  max_spread: 0.06
+  min_liquidity_contracts: 50
+  min_liquidity_usd: 25
+  no_trade_final_seconds: 15
+  require_price_to_beat: true
+  min_seconds_into_window: 5
+  min_ask: 0.05
+  max_ask: 0.92
+
+sizing:
+  kelly_fraction: 0.25
+  max_fraction_of_bankroll: 0.05
+  max_contracts: 25
+
+risk:
+  max_per_bet_usd: 50
+  window_mode: calendar_day        # calendar_day (default: session P&L / limits reset at midnight ET) or rolling_24h
+  window_hours: 24.0
+  daily_profit_target_pct: 0.05    # initial target (+5% of window-start equity); see profit_lock below
+  daily_loss_limit_pct: 0.10       # -10% of window-start equity; no new entries once hit
+  max_concurrent_positions: 4
+  # Dynamic profit target. mode: profit_lock (default) or fixed (stop at the target).
+  # profit_lock + lock_mode:
+  #   cooldown — floor breach pauses entries for cooldown_minutes[n-1]; Nth breach stops the session.
+  #   reduce   — keep trading at reduce_mults[n-1] (min reduce_min_mult); re-arm the floor;
+  #              restore 1.0× when session P&L makes a new peak. Session -10% still stops entries.
+  #   off      — no target/floor/cooldown; session -10% loss limit still applies.
+  # The rolling 24h 10% HWM HALT is independent and always on when enabled below.
+  profit_lock:
+    mode: profit_lock
+    lock_mode: reduce            # cooldown | reduce | off  (set from fee-aware replay: reduce_50_50)
+    lock_ratio: 0.70
+    locked_size_mult: 0.5
+    reduce_mults: [0.5, 0.5]     # stay at half Kelly after a floor breach; restore 1.0× on a new peak
+    reduce_min_mult: 0.5
+    adaptive: true          # scale the target by the last N days' win rate / edge / P&L vol
+    target_min_pct: 0.03
+    target_max_pct: 0.10
+    lookback_days: 7
+    min_days: 3             # need this many prior days before adapting
+    max_breaches: 3         # the Nth floor breach stops the session (1..N-1 are cooldowns)
+    cooldown_minutes: [60, 120, 240]  # minutes after breaches 1, 2, …; 240 reserved if max_breaches is raised
+    cooldown_1_min: 60      # Controls overlay (same values as the list)
+    cooldown_2_min: 120
+    cooldown_3_min: 240
+  # Fail-closed HALT if equity is drawdown_pct below the high-water mark at any
+  # point in the trailing lookback (spans midnight). Cleared only by
+  # scripts/reset_halt.sh --yes. Independent of the per-session loss limit.
+  rolling_guard:
+    enabled: true
+    drawdown_pct: 0.10
+    lookback_hours: 24.0
+  max_open_exposure_usd: 200
+  # Same-window Up/Down outcomes are highly correlated across these coins.
+  # Cap distinct assets with the same open side (0 disables). Replay: cap 2 + reduce_50_50
+  # beat cooldown on both P&L and drawdown.
+  correlated_assets: [btc, eth, sol, xrp]
+  max_same_dir_assets: 2
+  one_position_per_market: true
+  # If this file exists, the bot stops opening new paper trades (existing ones still settle).
+  kill_switch_file: data/KILL
+
+
+# Active position management. mode is off until a fee-aware walk-forward
+# beats hold-to-settle on net P&L without worse drawdown; otherwise shadow.
+# Auto-exits never fire on stale data or during a HALT (operator flatten still works).
+exits:
+  mode: shadow              # off | shadow | active  (p_collapse beat hold only thinly; shadow until live quotes confirm)
+  policy: p_collapse        # ev | take_profit | trailing | p_collapse | expiry | combined
+  min_hold_seconds: 30
+  hysteresis_usd: 0.02      # per contract; sell only if net bid > hold EV + this
+  stale_book_seconds: 15   # book_feed cycles ~5–10s across all markets
+  stale_index_seconds: 15
+  shrink: 0.25              # pull model P toward 0.5 before comparing to the bid
+  tp_net: 0.08              # take-profit threshold, net of both fees, per contract
+  trail_giveback: 0.05      # trailing stop: drop from peak bid (in-profit only)
+  p_collapse: 0.15
+  p_floor: 0.48
+  expiry_guard_seconds: 75
+  expiry_near_sigma: 0.6
+  expiry_vol_mult: 1.4
+  expiry_hysteresis_usd: 0.0
+  reentry_cooldown_seconds: 45
+  reentry_min_edge: 0.04
+  halt_exits: hold
+  payoff_caps: false        # max-loss sizing; enabled only if replay supports it
+  max_loss_frac_bankroll: 0.02
+  max_loss_frac_session_gain: 0.40
+  min_loss_cap_usd: 8.0
+
+patterns:
+  # shadow = record features, compute Bayesian EV & log what it would do (no trade changes)
+  # active = enforce skips for confidently negative EV contexts and scale Kelly [0.25x, 1.50x]
+  # off    = kill switch (pattern layer disabled)
+  mode: shadow
+  # Per-strategy overrides (fall back to mode). Applied on the live book when
+  # that strategy is active, and in the strategy lab books. late_window is
+  # never activated here: walk-forward P&L collapsed. baseline stays shadow
+  # because the P&L lift is small and drawdown worsens.
+  # 2026-11-28: all frozen to shadow. With ~200 settled trades the learning
+  # layers mostly fit noise (see docs/EDGE_RESEARCH.md). Re-enable one at a
+  # time once official outcomes cover 1,000+ trades.
+  by_strategy:
+    high_conviction: shadow
+    favorite: shadow
+    baseline: shadow
+    late_window: shadow
+    favorite_band: shadow
+  auto_demote: true
+  demote_min_trades: 20
+  demote_margin_usd: 20.0
+  min_samples: 20
+  prior_strength: 10.0
+  min_mult: 0.25
+  max_mult: 1.50
+  skip_ev_threshold: -0.02
+  # Phase 6 learning layers (each off / shadow / active; default shadow).
+  # shadow logs and shows results without changing live entries.
+  attribution_mode: shadow
+  counterfactual_mode: shadow   # ingest evaluation CF into a *separate* evidence stream
+  cf_weight: 0.25               # weight of one CF example vs one real fill (active blend)
+  calibration_mode: shadow      # isotonic/Platt per asset|horizon; active may only tighten edge
+  calibration_method: isotonic
+  bandit_mode: shadow           # Thompson sampling over contexts; actions skip / 0.5× / 1× / 1.5×
+
+rules_lab:
+  # Structured analyst (or later LLM) rule proposals. Promotion is deterministic.
+  mode: shadow
+  auto_promote: false
+  auto_demote: true
+  min_shadow_trades: 30
+  demote_min_trades: 20
+  demote_margin_usd: 20.0
+  demote_on_floor_breach: true

@@ -13,6 +13,7 @@ RULE_LABELS = {
     "price_to_beat_known": "Strike stamped",
     "window_timing": "Timing window",
     "max_spread": "Spread ≤ max",
+    "consistent_book": "Up+Down asks ≥ $1",
     "min_liquidity": "Liquidity ≥ min",
     "ask_bounds": "Ask inside band",
     "min_edge_after_fees": "Edge ≥ min",

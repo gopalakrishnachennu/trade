@@ -7,7 +7,8 @@ from typing import Optional, Protocol
 from .config import Config
 from .fees import edge_after_fees, fee_per_contract
 from .models import Book, Market, Signal
-from .probability import clamp_vol, prob_settlement_up, realized_annualized_vol
+from .fairvalue import FairValueModel, SpotFairValueModel, blend_prob, sigma_per_second
+from .probability import SECONDS_PER_YEAR, clamp_vol, prob_settlement_up, realized_annualized_vol
 
 
 class Rule(Protocol):
@@ -91,8 +92,24 @@ class MinEdgeAfterFees:
     name = "min_edge_after_fees"
 
     def check(self, ctx: RuleContext) -> Optional[str]:
-        if ctx.edge < ctx.cfg.min_edge:
-            return f"edge {ctx.edge:.4f} < min {ctx.cfg.min_edge:.4f}"
+        th = ctx.cfg.min_edge_for(ctx.market.horizon) if hasattr(ctx.cfg, "min_edge_for") else ctx.cfg.min_edge
+        if ctx.edge < th:
+            return f"edge {ctx.edge:.4f} < min {th:.4f}"
+        return None
+
+
+class ConsistentBook:
+    """Up ask + Down ask must be >= 1. A smaller sum is not a real two-sided book
+    (stale or one-sided quotes) and produced most of the false 'edge' in the backtest."""
+    name = "consistent_book"
+
+    def check(self, ctx: RuleContext) -> Optional[str]:
+        if not getattr(ctx.cfg, "require_consistent_book", False):
+            return None
+        if ctx.spread is None:
+            return "book incomplete"
+        if ctx.spread < -1e-9:
+            return f"up+down asks {1 + ctx.spread:.3f} < 1"
         return None
 
 
@@ -100,6 +117,7 @@ DEFAULT_RULES: list[Rule] = [
     PriceToBeatKnown(),
     WindowTiming(),
     MaxSpread(),
+    ConsistentBook(),
     MinLiquidity(),
     AskBounds(),
     MinEdgeAfterFees(),
@@ -120,13 +138,15 @@ def measure(name: str, ctx: RuleContext) -> dict:
         }
     if name == "max_spread":
         return {"value": ctx.spread, "threshold": c.max_spread}
+    if name == "consistent_book":
+        return {"value": None if ctx.spread is None else 1.0 + ctx.spread, "threshold": 1.0}
     if name == "min_liquidity":
         return {"value": ctx.liquidity_contracts, "threshold": c.min_liquidity_contracts,
                 "value_usd": ctx.liquidity_usd, "threshold_usd": c.min_liquidity_usd}
     if name == "ask_bounds":
         return {"value": ctx.ask, "lo": c.min_ask, "hi": c.max_ask}
     if name == "min_edge_after_fees":
-        return {"value": ctx.edge, "threshold": c.min_edge}
+        return {"value": ctx.edge, "threshold": c.min_edge_for(ctx.market.horizon) if hasattr(c, "min_edge_for") else c.min_edge}
     return {}
 
 
@@ -134,6 +154,15 @@ class RulesEngine:
     def __init__(self, cfg: Config, rules: Optional[list[Rule]] = None):
         self.cfg = cfg
         self.rules = list(rules if rules is not None else DEFAULT_RULES)
+        kind = getattr(cfg, "model_kind", "legacy")
+        if kind == "fair_v3":
+            self.fair = SpotFairValueModel.load(cfg.model_coef_file)
+        elif kind == "fair_v2":
+            self.fair = FairValueModel.load(cfg.model_coef_file)
+        else:
+            self.fair = None
+        self.last_source = None
+        self.last_model_p: Optional[float] = None
 
     def evaluate(
         self,
@@ -141,22 +170,43 @@ class RulesEngine:
         book: Book,
         price_points,
         now: Optional[datetime] = None,
+        spot_points=None,
     ) -> list[Signal]:
         now = now or datetime.now(timezone.utc)
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
-        raw_vol = realized_annualized_vol(price_points, self.cfg.vol_lookback_seconds)
-        vol = clamp_vol(raw_vol, self.cfg.vol_floor(market.asset), self.cfg.vol_ceiling(market.asset))
         spot = price_points[-1].close if price_points else None
         p_up: Optional[float] = None
-        if market.price_to_beat and price_points:
-            p_up = prob_settlement_up(
-                price_points,
-                market.price_to_beat,
-                int(market.window_end.timestamp()),
-                int(now.timestamp()),
-                vol,
-            )
+        if self.fair is not None:
+            sig = sigma_per_second(price_points, int(now.timestamp())) if price_points else None
+            vol = (sig or 0.0) * (SECONDS_PER_YEAR ** 0.5)
+            if market.price_to_beat and price_points:
+                if isinstance(self.fair, SpotFairValueModel):
+                    p_up, self.last_source = self.fair.prob_up_spot(
+                        price_points, spot_points, market.price_to_beat,
+                        int(market.window_end.timestamp()), int(now.timestamp()), horizon=market.horizon)
+                else:
+                    p_up = self.fair.prob_up(price_points, market.price_to_beat,
+                                             int(market.window_end.timestamp()), int(now.timestamp()),
+                                             horizon=market.horizon)
+                self.last_model_p = p_up
+                if (p_up is not None and getattr(self.cfg, "model_blend", False)
+                        and isinstance(self.fair, SpotFairValueModel)):
+                    pb = blend_prob(p_up, book.up_ask, book.down_ask, self.fair.blend.get(str(market.horizon)))
+                    if pb is not None:
+                        p_up = pb
+                        self.last_source = f"{self.last_source}+mkt"
+        else:
+            raw_vol = realized_annualized_vol(price_points, self.cfg.vol_lookback_seconds)
+            vol = clamp_vol(raw_vol, self.cfg.vol_floor(market.asset), self.cfg.vol_ceiling(market.asset))
+            if market.price_to_beat and price_points:
+                p_up = prob_settlement_up(
+                    price_points,
+                    market.price_to_beat,
+                    int(market.window_end.timestamp()),
+                    int(now.timestamp()),
+                    vol,
+                )
         signals: list[Signal] = []
         for side in ("up", "down"):
             ask = book.up_ask if side == "up" else book.down_ask

@@ -176,6 +176,10 @@ def run_index_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
     client = PublicClient(cfg.public_base, cfg.user_agent, cfg.timeout_seconds, cfg.max_rps)
     prices = PriceFeed(client, cfg)
     history: dict[str, list] = {a: [] for a in cfg.assets}
+    spot = None
+    if getattr(cfg, "model_kind", "legacy") == "fair_v3":
+        from ..spotfeed import SpotFeed
+        spot = SpotFeed(list(cfg.assets))
 
     def loop():
         while not stop["stop"]:
@@ -191,7 +195,12 @@ def run_index_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
             for a in cfg.assets:
                 pt = prices.latest(a)
                 if pt:
-                    history[a] = (history[a] + [{"ts": pt.ts, "close": pt.close}])[-300:]
+                    # Last ~7 min at 1 s, older points every 10 s back to the lookback
+                    # (enough for settlement prints, momentum and 300 s volatility).
+                    pts = prices.points(a)
+                    cut = pt.ts - 420
+                    history[a] = [{"ts": p.ts, "close": p.close} for p in pts
+                                  if p.ts >= cut or p.ts % 10 == 0]
                     indexes[a] = {"price": pt.close, "ts": pt.ts, "tick_count": pt.tick_count}
             if len(indexes) < len(cfg.assets):
                 missing = [a for a in cfg.assets if a not in indexes]
@@ -199,7 +208,17 @@ def run_index_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                 bus.event("halt", "index_feed", f"missing {missing}")
                 bus.beat("index_feed", ok=False, status="missing", details=str(missing))
                 return 2
-            bus.publish("indexes", {"indexes": indexes, "history": history})
+            spot_hist, spot_age = {}, {}
+            if spot is not None:
+                try:  # non-critical: a failure only leaves the spot history stale
+                    spot.poll()
+                    for a in cfg.assets:
+                        spot_hist[a] = spot.points(a)
+                        spot_age[a] = spot.age(a)
+                except Exception as e:  # noqa: BLE001
+                    bus.beat("index_feed", ok=True, status="ok (spot stale)", details=str(e)[:200])
+            bus.publish("indexes", {"indexes": indexes, "history": history,
+                                    "spot": spot_hist, "spot_age": spot_age})
             bus.beat("index_feed", ok=True, status="ok")
             time.sleep(1)
         return 0
@@ -465,7 +484,11 @@ def run_engine(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         pts = [PricePoint(ts=p["ts"], close=p["close"], tick_count=60) for p in hist.get(asset) or []]
                         if not pts and asset in indexes:
                             pts = [PricePoint(ts=int(indexes[asset]["ts"]), close=float(indexes[asset]["price"]), tick_count=60)]
-                        sigs = engine.evaluate(m, book, pts, now)
+                        sp_rows = ((idx or {}).get("payload") or {}).get("spot", {}).get(asset) or []
+                        sp_age = (((idx or {}).get("payload") or {}).get("spot_age") or {}).get(asset)
+                        sp_pts = ([PricePoint(ts=p["ts"], close=p["close"], tick_count=1) for p in sp_rows]
+                                  if sp_rows and sp_age is not None and sp_age < 5 else None)
+                        sigs = engine.evaluate(m, book, pts, now, spot_points=sp_pts)
                         sds = {}
                         for s in sigs:
                             sd = apply_strategy(s)
@@ -620,6 +643,8 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
     tz = cfg.timezone
     from ..position_manager import ExitJournal, params_from_cfg, evaluate_exit, entry_ts_unix, rank_key
     from ..probability import realized_annualized_vol, clamp_vol, prob_settlement_up
+    from ..fairvalue import FairValueModel
+    fair_exit = FairValueModel.load(cfg.model_coef_file) if getattr(cfg, "model_kind", "legacy") == "fair_v2" else None
     from ..fees import fee_per_contract
     journal = ExitJournal(Path(data_dir) / "runtime" / "exits.jsonl")
     peak_bid: dict[str, float] = {}
@@ -787,7 +812,11 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
             spot = pts[-1].close if pts else None
             if strike and pts and vol is not None and end_ts is not None:
                 try:
-                    p_up = prob_settlement_up(pts, float(strike), int(end_ts), int(now_ts), float(vol))
+                    if fair_exit is not None:
+                        p_up = fair_exit.prob_up(pts, float(strike), int(end_ts), int(now_ts),
+                                                 horizon=order.horizon)
+                    else:
+                        p_up = prob_settlement_up(pts, float(strike), int(end_ts), int(now_ts), float(vol))
                     if p_up is not None:
                         model_p = p_up if order.side == "up" else (1.0 - p_up)
                 except Exception:

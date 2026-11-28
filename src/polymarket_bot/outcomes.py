@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from .executor import round_settlement, settlement_average
+from .executor import round_settlement, settlement_value
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ class OutcomeRecorder:
             strike = getattr(m, "price_to_beat", None)
             if strike is None:
                 continue
-            avg = settlement_average(prices.get(m.asset) or [], end_ts)
+            avg = settlement_value(prices.get(m.asset) or [], end_ts)
             if avg is None:
                 continue
             settle = round_settlement(avg, getattr(m, "price_decimals", 2) or 2)

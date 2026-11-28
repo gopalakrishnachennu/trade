@@ -50,28 +50,27 @@ class PriceFeed:
         self.last_fetch_ok: dict[str, bool] = {}
 
     def poll(self, assets: list[str]) -> None:
+        """Keep a rolling buffer of `price_lookback_seconds` 1 s points per asset.
+        The first call fetches the whole lookback (the API caps a request at 3600
+        candles); later calls fetch only the last ~2 minutes and merge."""
         now = int(time.time())
-        start = now - self.cfg.price_lookback_seconds
+        lookback = min(int(self.cfg.price_lookback_seconds), 3600)
+        have = all(self.series.get(a) for a in assets)
+        start = now - lookback if not have else min(self.series[a][-1].ts for a in assets) - 120
+        start = max(start, now - lookback)
         keys = [f"crypto:{a}" for a in assets]
         data = self.client.asset_price_history(keys, start, now, self.cfg.price_bucket)
-        for series in data.get("series") or []:
-            symbol = ((series.get("asset") or {}).get("symbol") or "").lower()
-            if not symbol:
+        for symbol, points in parse_series(data).items():
+            if not points:
                 continue
-            points = []
-            for c in series.get("candles") or []:
-                try:
-                    points.append(
-                        PricePoint(
-                            ts=int(c["timestamp"]),
-                            close=float(c["close"]),
-                            tick_count=int(c.get("tickCount") or 0),
-                        )
-                    )
-                except (KeyError, TypeError, ValueError):
-                    continue
-            points.sort(key=lambda p: p.ts)
-            self.series[symbol] = points
+            if have and self.series.get(symbol):
+                merged = {p.ts: p for p in self.series[symbol]}
+                for p in points:
+                    merged[p.ts] = p
+                pts = [merged[t] for t in sorted(merged) if t >= now - lookback]
+            else:
+                pts = points
+            self.series[symbol] = pts
             self.last_fetch_ok[symbol] = True
 
     def points(self, asset: str) -> list[PricePoint]:

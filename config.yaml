@@ -29,15 +29,15 @@ bankroll:
 # Trading rules live in the strategy file so they are easy to find and git-diff.
 # Edit strategies/default.yaml (or copy it to a new file and point this here).
 strategy:
-  name: default
-  file: strategies/default.yaml
+  name: fair_blend
+  file: strategies/fair_blend.yaml
 
 feeds:
   # Official settlement index via the public Asset Prices API (no auth).
   # Docs: https://docs.polymarket.us/api-reference/asset-prices/overview
   price_poll_seconds: 1.0
   book_poll_seconds: 2.0
-  price_lookback_seconds: 900    # history used for vol + settlement buffer
+  price_lookback_seconds: 3600   # 1 h buffer (incremental): 300 s-change volatility for the fair_v2 model
   price_bucket: ASSET_PRICE_BUCKET_1S
 
 storage:
@@ -45,3 +45,11 @@ storage:
   trades_csv: data/paper_trades.csv
   evaluations_csv: data/evaluations.csv
   equity_csv: data/equity.csv
+
+model:
+  # fair_v2: probit fair-value model on the verified 60 s-average index (docs/MODEL.md).
+  # legacy: original lognormal model with clamped 1 s volatility.
+  # fair_v3: fair_v2 + live spot price (Coinbase) + market blend. Falls back to fair_v2 when spot is stale.
+  kind: fair_v3
+  coef_file: models/fair_v2.json
+  blend: true

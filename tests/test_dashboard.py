@@ -175,19 +175,19 @@ class ControlsTests(unittest.TestCase):
         self.assertEqual(ctl.load(self.rt)["version"], 0)
 
     def test_versioned_apply_and_overlay_stays_paper(self):
-        r1 = ctl.apply(self.rt, {"min_edge_after_fees": 0.06, "max_per_bet_usd": 20}, note="t",
+        r1 = ctl.apply(self.rt, {"min_edge_after_fees": 0.08, "max_per_bet_usd": 20}, note="t",
                        baseline=ctl.defaults_from(self.cfg))
         self.assertEqual(r1["controls"]["version"], 1)
-        self.assertEqual(r1["record"]["changes"]["min_edge_after_fees"], {"from": 0.04, "to": 0.06})
+        self.assertEqual(r1["record"]["changes"]["min_edge_after_fees"], {"from": 0.06, "to": 0.08})
         r2 = ctl.apply(self.rt, {"entries_paused": True})
         self.assertEqual(r2["controls"]["version"], 2)
         c = ctl.load(self.rt)
         self.assertEqual(c["values"]["max_per_bet_usd"], 20)
         eff = ctl.effective_config(self.cfg, c)
         self.assertEqual(eff.mode, "paper")
-        self.assertAlmostEqual(eff.min_edge, 0.06)
+        self.assertAlmostEqual(eff.min_edge, 0.08)
         self.assertAlmostEqual(eff.max_per_bet_usd, 20)
-        self.assertAlmostEqual(self.cfg.min_edge, 0.04)  # base untouched
+        self.assertAlmostEqual(self.cfg.min_edge, 0.06)  # base untouched
         self.assertTrue(ctl.paused(c))
 
     def test_tampered_file_cannot_smuggle_keys(self):

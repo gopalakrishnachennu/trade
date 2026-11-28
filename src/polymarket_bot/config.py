@@ -95,6 +95,18 @@ class Config:
         return int(_get(self.raw, "feeds", "price_lookback_seconds", default=900))
 
     @property
+    def model_kind(self) -> str:
+        """fair_v2 (default): calibrated model on the verified 60 s-average index.
+        legacy: the original lognormal model with clamped 1 s volatility."""
+        return str(_get(self.raw, "model", "kind", default="fair_v2"))
+
+    @property
+    def model_coef_file(self) -> Path:
+        raw = _get(self.raw, "model", "coef_file", default="models/fair_v2.json")
+        p = Path(raw)
+        return p if p.is_absolute() else self.root / p
+
+    @property
     def price_bucket(self) -> str:
         return str(_get(self.raw, "feeds", "price_bucket", default="ASSET_PRICE_BUCKET_1S"))
 
@@ -121,6 +133,21 @@ class Config:
     @property
     def min_edge(self) -> float:
         return float(_get(self.raw, "rules", "min_edge_after_fees", default=0.04))
+
+    def min_edge_for(self, horizon: str) -> float:
+        """Per-horizon edge threshold (rules.min_edge_by_horizon), else min_edge."""
+        m = _get(self.raw, "rules", "min_edge_by_horizon", default=None) or {}
+        v = m.get(str(horizon)) if isinstance(m, dict) else None
+        return float(v) if v is not None else self.min_edge
+
+    @property
+    def require_consistent_book(self) -> bool:
+        return bool(_get(self.raw, "rules", "require_consistent_book", default=False))
+
+    @property
+    def model_blend(self) -> bool:
+        """Blend the model with the market mid (fair_v3 only; docs/MODEL.md)."""
+        return bool(_get(self.raw, "model", "blend", default=False))
 
     @property
     def max_spread(self) -> float:

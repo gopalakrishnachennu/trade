@@ -29,6 +29,18 @@ def settlement_average(points: list[PricePoint], window_end_ts: int) -> Optional
     return sum(vals) / len(vals)
 
 
+def settlement_value(points: list[PricePoint], window_end_ts: int) -> Optional[float]:
+    """Official statistic at the close: the API's 1 s series is already the 60 s
+    average, so the settlement is its value at T-1 (verified: strikes equal the
+    value at T0-1 for 1,416/1,416 markets; outcomes checked against resolutions)."""
+    for p in reversed(points):
+        if p.ts == window_end_ts - 1:
+            return float(p.close)
+        if p.ts < window_end_ts - 1:
+            break
+    return None
+
+
 def round_settlement(avg: float, decimals: int) -> float:
     return round(avg, decimals)
 
@@ -114,14 +126,14 @@ class PaperExecutor:
                 continue
             asset = order.asset or (market.asset if market else "")
             pts = prices.get(asset, [])
-            avg = settlement_average(pts, end_ts)
+            avg = settlement_value(pts, end_ts)
             if avg is None and self.history_fetcher is not None and now_ts >= end_ts + 30:
                 key = (asset, end_ts)
                 if now_ts - self._history_tried.get(key, 0) >= 60:
                     self._history_tried[key] = now_ts
                     try:
                         hist = self.history_fetcher(asset, end_ts - 120, end_ts + 5)
-                        avg = settlement_average(hist, end_ts)
+                        avg = settlement_value(hist, end_ts)
                         if avg is not None:
                             log.info("settlement prints for %s fetched from history API", order.market_slug)
                     except Exception as exc:  # network: try again next minute
