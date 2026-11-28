@@ -12,6 +12,34 @@ from .models import Book, BookLevel, PricePoint, money
 log = logging.getLogger(__name__)
 
 
+def parse_series(data: dict) -> dict[str, list[PricePoint]]:
+    """Asset Prices API response -> {symbol: sorted PricePoints}."""
+    out: dict[str, list[PricePoint]] = {}
+    for series in (data or {}).get("series") or []:
+        symbol = ((series.get("asset") or {}).get("symbol") or "").lower()
+        if not symbol:
+            continue
+        points = []
+        for c in series.get("candles") or []:
+            try:
+                points.append(PricePoint(ts=int(c["timestamp"]), close=float(c["close"]),
+                                         tick_count=int(c.get("tickCount") or 0)))
+            except (KeyError, TypeError, ValueError):
+                continue
+        points.sort(key=lambda p: p.ts)
+        out[symbol] = points
+    return out
+
+
+def make_history_fetcher(client: PublicClient, bucket: str = "ASSET_PRICE_BUCKET_1S"):
+    """Callable(asset, start, end) -> list[PricePoint] for settling windows that
+    already scrolled out of the live price buffer (e.g. after a restart or HALT)."""
+    def fetch(asset: str, start: int, end: int) -> list[PricePoint]:
+        data = client.asset_price_history([f"crypto:{asset}"], int(start), int(end), bucket)
+        return parse_series(data).get(asset.lower(), [])
+    return fetch
+
+
 class PriceFeed:
     """Official CF Benchmarks index values via the public Asset Prices API."""
 

@@ -213,3 +213,31 @@ class TestOutcomeRecorder(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHistorySettlement(unittest.TestCase):
+    def test_stale_order_settles_from_history(self):
+        from polymarket_bot.executor import PaperExecutor
+        from polymarket_bot.risk import RiskManager, RiskState
+        from polymarket_bot.store import Store
+        tmp = Path(tempfile.mkdtemp())
+        cfg = _cfg(tmp)
+        store = Store(tmp / "t.sqlite", tmp / "t.csv", tmp / "e.csv", tmp / "q.csv")
+        risk, st = RiskManager(cfg), RiskState(day=None, starting_day_equity=1000.0)
+        ex = PaperExecutor(cfg, store, risk, st)
+        end = datetime.now(timezone.utc) - timedelta(days=3)
+        end_ts = int(end.timestamp())
+        o = mk_order(1, "up", "btc")
+        o.window_end = end.isoformat(); o.price_to_beat = 100.0; o.status = "open"; o.contracts = 10; o.cost_usd = 5
+        risk.register_open(st, o)
+        self.assertEqual(ex.settle_due({}, {"btc": []}), [])          # no fetcher: stays open
+        calls = []
+        def fetch(asset, start, stop):
+            calls.append((asset, start, stop))
+            return [PricePoint(ts=t, close=101.0, tick_count=1) for t in range(end_ts - 60, end_ts)]
+        ex.history_fetcher = fetch
+        done = ex.settle_due({}, {"btc": []})
+        self.assertEqual(len(done), 1)
+        self.assertEqual(done[0].result, "win")
+        self.assertEqual(calls[0][0], "btc")
+        self.assertEqual(st.open_count, 0)

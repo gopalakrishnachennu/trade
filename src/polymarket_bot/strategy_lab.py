@@ -136,6 +136,13 @@ class ShadowBook:
         self.state, cash = restore_state(cfg, self.store, self.risk)
         self.executor = PaperExecutor(cfg, self.store, self.risk, self.state)
         self.executor.cash = cash
+        try:
+            from .client import PublicClient
+            from .feeds import make_history_fetcher
+            self.executor.history_fetcher = make_history_fetcher(
+                PublicClient(cfg.public_base, cfg.user_agent, min(10.0, cfg.timeout_seconds), 1.0))
+        except Exception:  # research books only; never block the lab
+            pass
         self.seen: set[str] = set()
         self.rejected_at: dict[str, float] = {}
         self.day = self.state.day

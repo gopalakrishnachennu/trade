@@ -591,6 +591,10 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
     risk = RiskManager(cfg)
     state, cash = restore_state(cfg, store, risk)
     executor = PaperExecutor(cfg, store, risk, state)
+    from ..client import PublicClient as _PC
+    from ..feeds import make_history_fetcher
+    executor.history_fetcher = make_history_fetcher(
+        _PC(cfg.public_base, cfg.user_agent, min(10.0, cfg.timeout_seconds), 2.0))
     active_w = strat.ActiveWatcher(cfg.sqlite_path.parent)
     data_dir = cfg.sqlite_path.parent
     pstore = pat.load_pattern_store(data_dir, prior_strength=cfg.pattern_prior_strength)

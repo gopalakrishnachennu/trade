@@ -42,6 +42,10 @@ class PaperExecutor:
         self.risk = risk
         self.state = state
         self.cash = cfg.starting_cash
+        # Optional Callable(asset, start, end) -> list[PricePoint]. Used only when a
+        # window's settlement prints are no longer in the live buffer.
+        self.history_fetcher = None
+        self._history_tried: dict[tuple, float] = {}
 
     def try_fill(self, signal: Signal, market: Market, pattern_mult: float = 1.0, stake_usd: float = 0.0) -> Optional[PaperOrder]:
         tz = self.cfg.timezone
@@ -111,6 +115,17 @@ class PaperExecutor:
             asset = order.asset or (market.asset if market else "")
             pts = prices.get(asset, [])
             avg = settlement_average(pts, end_ts)
+            if avg is None and self.history_fetcher is not None and now_ts >= end_ts + 30:
+                key = (asset, end_ts)
+                if now_ts - self._history_tried.get(key, 0) >= 60:
+                    self._history_tried[key] = now_ts
+                    try:
+                        hist = self.history_fetcher(asset, end_ts - 120, end_ts + 5)
+                        avg = settlement_average(hist, end_ts)
+                        if avg is not None:
+                            log.info("settlement prints for %s fetched from history API", order.market_slug)
+                    except Exception as exc:  # network: try again next minute
+                        log.warning("history fetch failed for %s: %s", order.market_slug, exc)
             if avg is None:
                 log.info("waiting for settlement prints %s (end=%s)", order.market_slug, end_ts)
                 continue
