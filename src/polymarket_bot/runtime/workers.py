@@ -641,6 +641,12 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
         _PC(cfg.public_base, cfg.user_agent, min(10.0, cfg.timeout_seconds), 2.0))
     active_w = strat.ActiveWatcher(cfg.sqlite_path.parent)
     data_dir = cfg.sqlite_path.parent
+    # On-demand order-book refresh: the book feed cycles every ~6-8 s across all
+    # markets, so a passing signal usually sees a stale snapshot. Re-poll that one
+    # market right before the fill (short timeout, at most once per 10 s per entry).
+    from ..feeds import BookFeed as _BF
+    fresh_books = _BF(_PC(cfg.public_base, cfg.user_agent, 3.0, 4.0))
+    refreshed_at: dict = {}
     pstore = pat.load_pattern_store(data_dir, prior_strength=cfg.pattern_prior_strength)
     pstore.sync_from_orders(store.active_orders(), tz_name=cfg.timezone, cfg=cfg,
                             trade_patterns=store.all_trade_patterns())
@@ -1063,6 +1069,22 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                     except Exception:
                         q_ask_now = None
                     max_age = float(getattr(watcher.cfg, "max_quote_age_seconds", 0.0) or 0.0)
+                    if max_age > 0 and (q_age is None or q_age > max_age) \
+                            and time.monotonic() - refreshed_at.get(cid, -1e9) >= 10:
+                        refreshed_at[cid] = time.monotonic()
+                        if len(refreshed_at) > 500:
+                            refreshed_at.clear()
+                        try:
+                            t0 = time.time()
+                            fb = fresh_books.poll_bbo(slug)
+                            if fb is not None:
+                                bd_now = book_to_dict(fb)
+                                bd_now["polled_ts"] = t0
+                                books_d[slug] = bd_now
+                                q_age = max(0.0, time.time() - t0)
+                                q_ask_now = fb.up_ask if raw.get("side") == "up" else fb.down_ask
+                        except Exception as e:
+                            log.warning("on-demand book refresh failed for %s: %s", slug, e)
                     stale = None
                     if max_age > 0:
                         if q_age is None:
