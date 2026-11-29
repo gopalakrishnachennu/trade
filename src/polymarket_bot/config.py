@@ -141,6 +141,11 @@ class Config:
         return float(v) if v is not None else self.min_edge
 
     @property
+    def max_quote_age_seconds(self) -> float:
+        """Refuse a paper fill when the order-book snapshot is older than this (0 = off)."""
+        return float(_get(self.raw, "rules", "max_quote_age_seconds", default=0.0) or 0.0)
+
+    @property
     def require_consistent_book(self) -> bool:
         return bool(_get(self.raw, "rules", "require_consistent_book", default=False))
 

@@ -48,6 +48,7 @@ rules:
   min_edge_after_fees: 0.06
   min_edge_by_horizon: {5m: 0.99, 15m: 0.99}   # 1h uses min_edge_after_fees (dashboard-editable)
   require_consistent_book: true
+  max_quote_age_seconds: 2.0     # skip paper fills on order-book snapshots older than this, or if the ask moved up
   max_spread: 0.06
   min_liquidity_contracts: 50
   min_liquidity_usd: 25

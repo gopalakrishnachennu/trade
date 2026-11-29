@@ -269,6 +269,27 @@ def run_book_feed(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
     return _run_guarded("book_feed", latch, bus, loop)
 
 
+_FILL_QUALITY_COLS = ["ts", "cid", "trade_id", "slug", "side", "ask_signal", "ask_now", "price",
+                      "quote_age", "action", "reason", "strategy"]
+
+
+def _log_fill_quality(data_dir, row: dict) -> None:
+    """Append one row to data/fill_quality.csv (quote age and ask at each fill or stale skip).
+    Best effort: never raises."""
+    try:
+        import csv as _csv
+        path = Path(data_dir) / "fill_quality.csv"
+        new = not path.exists()
+        row = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **row}
+        with path.open("a", newline="") as f:
+            w = _csv.DictWriter(f, fieldnames=_FILL_QUALITY_COLS, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            w.writerow(row)
+    except Exception:
+        pass
+
+
 def _book_from_dict(d: dict):
     from ..models import Book, BookLevel
     bids = [BookLevel(price=float(x["price"]), qty=float(x["qty"]))
@@ -1028,6 +1049,39 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         continue
                     if time.monotonic() - rejected_at.get(cid, -1e9) < 30:
                         continue
+                    # Quote freshness: a paper fill is only credible against a recent
+                    # book whose ask has not moved up since the signal was computed.
+                    bd_now = books_d.get(slug) or {}
+                    try:
+                        q_age = max(0.0, time.time() - float(bd_now.get("polled_ts")))
+                    except (TypeError, ValueError):
+                        q_age = None
+                    q_ask_now = None
+                    try:
+                        _bk = _book_from_dict(bd_now) if bd_now else None
+                        q_ask_now = (_bk.up_ask if raw.get("side") == "up" else _bk.down_ask) if _bk else None
+                    except Exception:
+                        q_ask_now = None
+                    max_age = float(getattr(watcher.cfg, "max_quote_age_seconds", 0.0) or 0.0)
+                    stale = None
+                    if max_age > 0:
+                        if q_age is None:
+                            stale = "quote age unknown"
+                        elif q_age > max_age:
+                            stale = f"quote {q_age:.1f}s old > {max_age:g}s"
+                        elif q_ask_now is None or q_ask_now > float(raw.get("ask") or 0) + 1e-9:
+                            stale = f"ask moved {float(raw.get('ask') or 0):.2f} -> {q_ask_now}"
+                    if stale:
+                        if blocked.get(cid) != "stale":
+                            blocked[cid] = "stale"
+                            _log_fill_quality(data_dir, {"cid": cid, "slug": slug, "side": raw.get("side"),
+                                                         "ask_signal": raw.get("ask"), "ask_now": q_ask_now,
+                                                         "quote_age": q_age, "action": "skipped", "reason": stale,
+                                                         "strategy": act["active"]})
+                            bus.event("blocked", "execution",
+                                      f"{raw.get('side','').upper()} {m.asset.upper()} {m.horizon} entry skipped: {stale}",
+                                      slug=slug, edge=raw.get("edge_after_fees"))
+                        continue
                     # Size with the strategy's decision probability
                     # and the real per-contract fee, so Kelly is not oversized.
                     dprob, dedge = strat.decision_prob(act["active"], act["params"], raw, watcher.cfg.fee_theta)
@@ -1100,6 +1154,11 @@ def run_execution(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         continue
                     filled = executor.try_fill(sig, m, pattern_mult=pm)
                     if filled and filled.status == "open":
+                        _log_fill_quality(data_dir, {"cid": cid, "trade_id": filled.id, "slug": slug,
+                                                     "side": filled.side, "ask_signal": raw.get("ask"),
+                                                     "ask_now": q_ask_now, "price": filled.price,
+                                                     "quote_age": q_age, "action": "filled", "reason": "",
+                                                     "strategy": act["active"]})
                         seen_ids.add(cid)
                         seen_ids.add(filled.id)
                         open_features[filled.id] = (raw_feat, raw_pat)

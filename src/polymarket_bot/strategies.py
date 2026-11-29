@@ -159,7 +159,13 @@ def evaluate(name: str, params: Optional[dict], sig: dict, cfg_min_edge: float,
     if not base:
         return False, base
     min_edge = p.get("min_edge")
-    min_edge = max(HARD_MIN_EDGE, float(cfg_min_edge if min_edge is None else min_edge))
+    if min_edge is None:
+        # Use the rules engine's own threshold for this market (per-horizon
+        # min_edge_by_horizon), falling back to the configured min edge.
+        base_th = next((_num(c.get("threshold")) for c in (sig.get("rule_checks") or [])
+                        if c.get("name") == "min_edge_after_fees"), None)
+        min_edge = base_th if base_th is not None else cfg_min_edge
+    min_edge = max(HARD_MIN_EDGE, float(min_edge))
     _, edge = decision_prob(name, p, sig, fee_theta)
     relaxed = RELAXED_BASE_CHECKS.get(name, set()) if name in SHADOW_ONLY else set()
     checks: list[dict] = []

@@ -141,5 +141,27 @@ class TestBlendAndRules(unittest.TestCase):
         self.assertIsNone(r.check(SimpleNamespace(cfg=SimpleNamespace(require_consistent_book=False), spread=-0.05)))
 
 
+class TestStrategyThresholdAndFillLog(unittest.TestCase):
+    def test_baseline_uses_per_horizon_threshold(self):
+        from polymarket_bot import strategies as strat
+        sig = {"model_prob": 0.9, "ask": 0.5, "edge_after_fees": 0.3, "horizon": "5m",
+               "rule_checks": [{"name": "min_edge_after_fees", "passed": False, "threshold": 0.99, "value": 0.3}]}
+        ok, _ = strat.evaluate("baseline", None, sig, 0.06)
+        self.assertFalse(ok)                      # 5m disabled by its 0.99 threshold
+        sig["rule_checks"][0]["threshold"] = 0.06
+        ok, _ = strat.evaluate("baseline", None, sig, 0.06)
+        self.assertTrue(ok)
+
+    def test_fill_quality_log(self):
+        import csv, tempfile
+        from pathlib import Path
+        from polymarket_bot.runtime.workers import _log_fill_quality
+        d = Path(tempfile.mkdtemp())
+        _log_fill_quality(d, {"cid": "x", "action": "filled", "quote_age": 1.2})
+        _log_fill_quality(d, {"cid": "y", "action": "skipped", "reason": "stale"})
+        rows = list(csv.DictReader((d / "fill_quality.csv").open()))
+        self.assertEqual([r["cid"] for r in rows], ["x", "y"])
+
+
 if __name__ == "__main__":
     unittest.main()
