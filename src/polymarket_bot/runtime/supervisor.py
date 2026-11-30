@@ -20,7 +20,7 @@ from .watchdog import REQUIRED, Watchdog
 ET = ZoneInfo("America/New_York")
 TRADING_ROLES = ("discovery", "index_feed", "book_feed", "engine", "execution")
 # Non-critical helpers: restarted with backoff, never trip HALT.
-AUX_ROLES = ("strategy_lab",)
+AUX_ROLES = ("strategy_lab", "recorder")
 AUX_BACKOFF_S = 30.0
 ARCHIVE_EVERY_S = 600.0
 

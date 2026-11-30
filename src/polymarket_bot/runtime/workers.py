@@ -513,6 +513,10 @@ def run_engine(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
                         sds = {}
                         for s in sigs:
                             sd = apply_strategy(s)
+                            # Extra fields for the live recorder (data/research/live).
+                            sd["model_p_raw"] = getattr(engine, "last_model_p", None)
+                            sd["model_source"] = getattr(engine, "last_source", None)
+                            sd["spot_live"] = sp_pts[-1].close if sp_pts else None
                             sds[s.side] = sd
                             signals.append(sd)
                             recent.append({**{k: v for k, v in sd.items() if k != "base_checks"}, "ts_unix": now_unix})
@@ -1298,6 +1302,21 @@ def run_strategy_lab(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
         keeper.stop()
 
 
+def run_recorder_role(cfg, bus: Bus, latch: HaltLatch, stop: dict) -> int:
+    """Non-critical: records live index/spot/books/signals/markets to data/research/live."""
+    from ..recorder import run_recorder
+    keeper = HeartbeatKeeper(bus, "recorder", interval=2.0)
+    keeper.start()
+    try:
+        return run_recorder(cfg, bus, stop)
+    except Exception as e:
+        log.exception("recorder crashed")
+        bus.event("degraded", "recorder", f"{type(e).__name__}: {e}")
+        return 1
+    finally:
+        keeper.stop()
+
+
 ROLES = {
     "discovery": run_discovery,
     "index_feed": run_index_feed,
@@ -1305,6 +1324,7 @@ ROLES = {
     "engine": run_engine,
     "execution": run_execution,
     "strategy_lab": run_strategy_lab,
+    "recorder": run_recorder_role,
 }
 
 
