@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -102,7 +103,17 @@ class Bus:
             finally:
                 os.close(fd)
 
+    # One lock per process for heartbeat read/write. Without it the HeartbeatKeeper
+    # thread's touch() could read seq N, the worker's beat() write N+1, and touch()
+    # then write N back -> watchdog "sequence went backwards N+1 -> N" -> HALT
+    # (2026-11-29 11:00:03 PM ET, execution 320093 -> 320092).
+    _hb_lock = threading.RLock()
+
     def beat(self, component: str, *, ok: bool = True, status: str = "ok", details: str = "", pid: Optional[int] = None, **extra: Any) -> Heartbeat:
+        with Bus._hb_lock:
+            return self._beat_locked(component, ok=ok, status=status, details=details, pid=pid, **extra)
+
+    def _beat_locked(self, component: str, *, ok: bool = True, status: str = "ok", details: str = "", pid: Optional[int] = None, **extra: Any) -> Heartbeat:
         seq = self._next_seq(f"hb:{component}")
         if pid is None:
             pid = os.getpid()
@@ -124,13 +135,14 @@ class Bus:
 
     def touch(self, component: str) -> Optional[Heartbeat]:
         """Refresh wall/mono clocks without bumping seq. Used by the heartbeat thread."""
-        hb = self.read_heartbeat(component)
-        if hb is None:
-            return self.beat(component, ok=True, status="starting")
-        hb.wall_ts = time.time()
-        hb.mono_ts = time.monotonic()
-        self._write_heartbeat(hb)
-        return hb
+        with Bus._hb_lock:
+            hb = self.read_heartbeat(component)
+            if hb is None:
+                return self._beat_locked(component, ok=True, status="starting")
+            hb.wall_ts = time.time()
+            hb.mono_ts = time.monotonic()
+            self._write_heartbeat(hb)
+            return hb
 
     def _write_heartbeat(self, hb: Heartbeat) -> None:
         # Durability is for snapshots and HALT; heartbeats must not share a

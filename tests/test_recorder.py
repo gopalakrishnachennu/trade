@@ -51,5 +51,28 @@ class TestRecompress(unittest.TestCase):
         self.assertEqual(gzip.open(day / "index_1s.csv.gz", "rt").read(), before)
 
 
+class TestHeartbeatRace(unittest.TestCase):
+    def test_touch_never_rewrites_older_seq(self):
+        import threading
+        from polymarket_bot.runtime.bus import Bus
+        bus = Bus(Path(tempfile.mkdtemp()))
+        bus.beat("x")
+        stop = threading.Event()
+
+        def toucher():
+            while not stop.is_set():
+                bus.touch("x")
+        t = threading.Thread(target=toucher)
+        t.start()
+        last = 0
+        for _ in range(300):
+            bus.beat("x")
+            seq = bus.read_heartbeat("x").seq
+            self.assertGreaterEqual(seq, last)
+            last = seq
+        stop.set()
+        t.join()
+
+
 if __name__ == "__main__":
     unittest.main()
