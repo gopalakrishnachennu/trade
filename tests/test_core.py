@@ -176,8 +176,9 @@ class TestDailyRiskAndStrategy(unittest.TestCase):
         self.assertAlmostEqual(cfg.daily_loss_limit_usd, 100.0)
         self.assertEqual(cfg.min_edge, 0.06)
         self.assertEqual(cfg.strategy_name, "fair_blend")
-        self.assertEqual(cfg.min_edge_for("1h"), 0.06)
-        self.assertEqual(cfg.min_edge_for("5m"), 0.99)
+        self.assertEqual(cfg.min_edge_for("1h"), 0.10)
+        self.assertEqual(cfg.min_edge_for("5m"), 0.06)
+        self.assertEqual(cfg.min_edge_for("15m"), 0.99)
         self.assertTrue(cfg.require_consistent_book)
         self.assertEqual(cfg.stop_at, "23:00")
 

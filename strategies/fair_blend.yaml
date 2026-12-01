@@ -46,7 +46,9 @@ volatility:
 
 rules:
   min_edge_after_fees: 0.06
-  min_edge_by_horizon: {5m: 0.99, 15m: 0.99}   # 1h uses min_edge_after_fees (dashboard-editable)
+  # 2026-12-01 (recorded live data, Nov 30-Dec 1): 5m blend edge>=6% -> 321 trades, 85% win, +29c/contract after fees
+  # with the next book still offering the price; 1h live result ~0 over 45 trades, so 1h needs a bigger edge.
+  min_edge_by_horizon: {5m: 0.06, 15m: 0.99, 1h: 0.10}
   require_consistent_book: true
   max_quote_age_seconds: 2.0     # skip paper fills on order-book snapshots older than this, or if the ask moved up
   max_spread: 0.06
@@ -55,8 +57,8 @@ rules:
   no_trade_final_seconds: 15
   require_price_to_beat: true
   min_seconds_into_window: 5
-  min_ask: 0.05
-  max_ask: 0.92
+  min_ask: 0.15
+  max_ask: 0.85     # above 85c one loss wipes out ~6 wins
 
 sizing:
   kelly_fraction: 0.25
