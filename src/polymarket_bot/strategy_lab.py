@@ -165,6 +165,12 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
     sdir = strat.strategies_dir(data_dir)
     root = sdir / "shadow"
     books = {name: ShadowBook(cfg, name, root) for name in strat.names()}
+    try:
+        from .maker_lab import MakerBook
+        maker = MakerBook(root, cfg.starting_cash)
+    except Exception as exc:  # experiment only; never blocks the lab
+        log.warning("market maker experiment disabled: %s", exc)
+        maker = None
     from .outcomes import OutcomeRecorder
     recorder = OutcomeRecorder(data_dir / "outcomes.csv", cfg.timezone)
     last_metrics = 0.0
@@ -198,6 +204,18 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
                                                      f"settle={row['settlement_price']} strike={row['price_to_beat']}")
         except Exception as exc:  # research data only; never stops the lab
             log.warning("outcome recorder failed: %s", exc)
+        if maker is not None:
+            try:
+                from .executor import settlement_value
+                bk = bus.snapshot("books")
+                books_d = ((bk or {}).get("payload") or {}).get("books") or {}
+                books_fresh = bk is not None and (time.time() - float(bk.get("ts_unix") or 0)) < 15
+                ev = maker.step(time.time(), markets, books_d if books_fresh else {},
+                                signals if fresh else [], price_map, settlement_value)
+                for msg in ev:
+                    bus.event("shadow", "strategy_lab", msg)
+            except Exception as exc:
+                log.warning("market maker step failed: %s", exc)
         for name, b in books.items():
             b.maybe_roll_day(cfg)
             for o in b.executor.settle_due(markets, price_map):
@@ -265,6 +283,11 @@ def run_lab(cfg, bus, stop: dict, *, data_dir: Optional[Path] = None, review_eve
                     "today": {"pnl": round(today_pnl, 2), "window_pnl": round(lock.pnl, 2), "phase": lock.phase, "cash": round(b.executor.cash, 2)},
                     "recent": recent_trades(orders, 40),
                 }
+            if maker is not None:
+                try:
+                    out["experiments"] = {"market_maker": maker.metrics_entry(cfg.timezone)}
+                except Exception as exc:
+                    log.warning("market maker metrics failed: %s", exc)
             _atomic_json(sdir / "metrics.json", out)
         # Hourly reviewer (non-blocking thread; errors only mark it degraded).
         if every > 0 and time.time() - last_review >= every and (review_thread is None or not review_thread.is_alive()):

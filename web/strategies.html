@@ -38,15 +38,16 @@ async function load() {
     const el = document.getElementById("rnmsg"); el.textContent = "reviewing…";
     try { const r = await PM.send("POST", "/api/strategies/review", {}); el.textContent = r.result.message || r.result.status; load(); } catch (e) { el.textContent = "error: " + e.message; }
   };
-  document.querySelector("#tbl tbody").innerHTML = Object.entries(S).map(([n, s]) => {
-    const x = s.metrics || {}, t = s.today || {}, isA = n === m.active;
+  const EX = m.experiments || {};
+  document.querySelector("#tbl tbody").innerHTML = Object.entries({...S, ...EX}).map(([n, s]) => {
+    const x = s.metrics || {}, t = s.today || {}, isA = n === m.active, isX = n in EX;
     const prm = Object.entries(s.params || {}).filter(([k, v]) => v !== null && !((k === "min_prob" || k === "min_ask") && v === 0) && !((k === "max_ask" || k === "max_frac_left") && v === 1)).map(([k, v]) => `${k}=${v}`).join(" ") || "config defaults";
-    return `<tr><td><b class="${isA ? "amb" : ""}">${PM.esc(n)}</b> ${isA ? '<span class="pill on">ACTIVE</span>' : '<span class="pill">shadow</span>'}<div class="mut" style="max-width:280px;white-space:normal">${PM.esc(s.description)}</div></td>
+    return `<tr><td><b class="${isA ? "amb" : ""}">${PM.esc(n)}</b> ${isA ? '<span class="pill on">ACTIVE</span>' : (isX ? '<span class="pill">experiment</span>' : '<span class="pill">shadow</span>')}<div class="mut" style="max-width:280px;white-space:normal">${PM.esc(s.description)}</div></td>
       <td class="n">${x.trades ?? 0}</td><td class="n">${x.open ?? 0}</td><td class="n">${PM.pct(x.win_rate)}</td>
       <td class="n ${x.pnl >= 0 ? "pos" : "neg"}">${PM.susd(x.pnl)}</td><td class="n">${PM.susd(t.pnl)}<div class="mut">${PM.esc(t.phase || "")}</div></td>
       <td class="n">${x.profit_factor ?? "—"}</td><td class="n neg">${PM.usd(x.max_drawdown)}</td><td class="n">${x.brier ?? "—"}</td>
       <td>${calib(x.calibration)}</td><td class="mut" style="white-space:normal;max-width:200px">${PM.esc(prm)}</td>
-      <td><a href="/api/export/strategy/${n}.csv?${PM.Q}">csv</a></td></tr>`;
+      <td>${isX ? "" : `<a href="/api/export/strategy/${n}.csv?${PM.Q}">csv</a>`}</td></tr>`;
   }).join("") || `<tr><td colspan="12" class="mut">Shadow books start with the strategy_lab process; metrics appear within ~10s.</td></tr>`;
   const st = d.settings || {};
   const fields = [["auto_promote", "Auto-promote when the gate passes", "bool"], ["min_trades", "Min settled trades"], ["min_margin_usd", "Min P&L margin $"], ["min_margin_pct", "Min margin (fraction of bankroll)"], ["max_dd_ratio", "Max drawdown ratio vs active"], ["min_profit_factor", "Min profit factor"], ["max_brier", "Max Brier"], ["cooldown_hours", "Cooldown between switches (h)"], ["review_interval_min", "Review interval (min)"], ["max_step_frac", "Max param step per review"]];
