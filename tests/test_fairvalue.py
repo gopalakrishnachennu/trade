@@ -163,5 +163,31 @@ class TestStrategyThresholdAndFillLog(unittest.TestCase):
         self.assertEqual([r["cid"] for r in rows], ["x", "y"])
 
 
+class TestLossControls(unittest.TestCase):
+    def cfg(self, extra_rules=None, extra_sizing=None):
+        from polymarket_bot.config import load_config
+        c = load_config("config.yaml")
+        c.raw.setdefault("rules", {}).update(extra_rules or {})
+        c.raw.setdefault("sizing", {}).update(extra_sizing or {})
+        return c
+
+    def test_price_scaled_edge(self):
+        c = self.cfg({"min_edge_by_horizon": {"5m": 0.06}, "edge_price_slope": 0.15, "edge_price_pivot": 0.6})
+        self.assertAlmostEqual(c.min_edge_for("5m", 0.5), 0.06)
+        self.assertAlmostEqual(c.min_edge_for("5m", 0.8), 0.09)
+        self.assertAlmostEqual(c.min_edge_for("5m"), 0.06)
+
+    def test_loss_cap_limits_contracts(self):
+        from types import SimpleNamespace
+        from polymarket_bot.sizing import size_order
+        c = self.cfg(extra_sizing={"max_loss_per_trade_usd": 12, "max_contracts": 25})
+        sig = SimpleNamespace(model_prob=0.95, ask=0.80, fee_per_contract=0.095 * 0.8 * 0.2,
+                              liquidity_contracts=1000)
+        mkt = SimpleNamespace(min_trade_qty=1)
+        n, cost, fee = size_order(sig, mkt, 5000.0, c)
+        self.assertGreater(n, 0)
+        self.assertLessEqual(cost, 12.0 + 1e-9)
+
+
 if __name__ == "__main__":
     unittest.main()

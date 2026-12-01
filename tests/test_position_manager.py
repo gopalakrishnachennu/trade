@@ -270,6 +270,7 @@ class TestSizeOrderLossCap(unittest.TestCase):
         from polymarket_bot.sizing import size_order
 
         cfg = load_config("config.yaml")
+        cfg.raw.setdefault("sizing", {})["max_loss_per_trade_usd"] = 0   # isolate payoff caps
         cfg.raw.setdefault("exits", {})
         cfg.raw["exits"]["payoff_caps"] = True
         cfg.raw["exits"]["max_loss_frac_bankroll"] = 0.02
@@ -290,7 +291,9 @@ class TestSizeOrderLossCap(unittest.TestCase):
             reasons=[], passed=True,
         )
         # $1,000 cash, 2% cap = $20. Uncapped 25 ct @ 0.80 costs ~$20.85 — should shrink.
-        c_off, cost_off, _ = size_order(sig, mkt, cash=1000, cfg=load_config("config.yaml"))
+        cfg_off = load_config("config.yaml")
+        cfg_off.raw.setdefault("sizing", {})["max_loss_per_trade_usd"] = 0
+        c_off, cost_off, _ = size_order(sig, mkt, cash=1000, cfg=cfg_off)
         c_on, cost_on, _ = size_order(sig, mkt, cash=1000, cfg=cfg, session_pnl=0)
         self.assertGreater(cost_off, 20.0)
         self.assertLessEqual(cost_on, 20.0 + 0.05)

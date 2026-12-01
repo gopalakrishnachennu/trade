@@ -92,7 +92,7 @@ class MinEdgeAfterFees:
     name = "min_edge_after_fees"
 
     def check(self, ctx: RuleContext) -> Optional[str]:
-        th = ctx.cfg.min_edge_for(ctx.market.horizon) if hasattr(ctx.cfg, "min_edge_for") else ctx.cfg.min_edge
+        th = ctx.cfg.min_edge_for(ctx.market.horizon, ctx.ask) if hasattr(ctx.cfg, "min_edge_for") else ctx.cfg.min_edge
         if ctx.edge < th:
             return f"edge {ctx.edge:.4f} < min {th:.4f}"
         return None
@@ -146,7 +146,7 @@ def measure(name: str, ctx: RuleContext) -> dict:
     if name == "ask_bounds":
         return {"value": ctx.ask, "lo": c.min_ask, "hi": c.max_ask}
     if name == "min_edge_after_fees":
-        return {"value": ctx.edge, "threshold": c.min_edge_for(ctx.market.horizon) if hasattr(c, "min_edge_for") else c.min_edge}
+        return {"value": ctx.edge, "threshold": c.min_edge_for(ctx.market.horizon, ctx.ask) if hasattr(c, "min_edge_for") else c.min_edge}
     return {}
 
 

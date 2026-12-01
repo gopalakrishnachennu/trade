@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 import yaml
 
@@ -134,11 +134,25 @@ class Config:
     def min_edge(self) -> float:
         return float(_get(self.raw, "rules", "min_edge_after_fees", default=0.04))
 
-    def min_edge_for(self, horizon: str) -> float:
-        """Per-horizon edge threshold (rules.min_edge_by_horizon), else min_edge."""
+    def min_edge_for(self, horizon: str, ask: Optional[float] = None) -> float:
+        """Per-horizon edge threshold (rules.min_edge_by_horizon), else min_edge.
+
+        With rules.edge_price_slope > 0, expensive contracts need a bigger edge:
+        threshold += slope * max(0, ask - edge_price_pivot). A loss at 85c costs far
+        more than a win earns, so the model must be more sure there."""
         m = _get(self.raw, "rules", "min_edge_by_horizon", default=None) or {}
         v = m.get(str(horizon)) if isinstance(m, dict) else None
-        return float(v) if v is not None else self.min_edge
+        th = float(v) if v is not None else self.min_edge
+        slope = float(_get(self.raw, "rules", "edge_price_slope", default=0.0) or 0.0)
+        if ask is not None and slope > 0:
+            pivot = float(_get(self.raw, "rules", "edge_price_pivot", default=0.6) or 0.6)
+            th += slope * max(0.0, float(ask) - pivot)
+        return th
+
+    @property
+    def max_loss_per_trade_usd(self) -> float:
+        """Hard cap on what one trade can lose (its full cost). 0 = off."""
+        return float(_get(self.raw, "sizing", "max_loss_per_trade_usd", default=0.0) or 0.0)
 
     @property
     def max_quote_age_seconds(self) -> float:

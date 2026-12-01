@@ -65,6 +65,10 @@ def size_order(signal: Signal, market: Market, cash: float, cfg: Config,
         return 0.0, 0.0, 0.0
     raw = budget / unit
     raw = min(raw, cfg.max_contracts, signal.liquidity_contracts)
+    loss_cap = float(getattr(cfg, "max_loss_per_trade_usd", 0.0) or 0.0)
+    if loss_cap > 0:
+        # A losing binary contract loses its whole cost: cap contracts by cost.
+        raw = min(raw, loss_cap / unit)
     step = market.min_trade_qty or 0.01
     contracts = (int(raw / step)) * step
     if contracts < step:
