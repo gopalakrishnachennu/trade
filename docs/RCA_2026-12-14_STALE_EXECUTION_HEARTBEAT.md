@@ -2,8 +2,9 @@
 
 ## Incident status and scope
 
-**Status at last external check (16 Dec 2026, 15:44:02 ET): recovered at the
-health endpoint, with sustained worker freshness still to be verified.** The
+**Status at last dashboard check (16 Dec 2026, about 15:44 ET): paper trading
+resumed, with long-term stability and ledger reconciliation still to be
+verified.** The
 public `/healthz` endpoint returned HTTP 200 with
 `{"status":"OK","halted":false}` after manual reset and supervisor restart.
 Before recovery it returned HTTP 503 with `{"status":"HALTED","halted":true}`.
@@ -40,6 +41,7 @@ call, disk problem, or worker defect as the root cause solely from the screen.
 | 16 Dec, 15:40:01 | On the paper droplet, `HALT.json` contained the 14 Dec `execution` fault; supervisor and dashboard systemd units were both active | DigitalOcean web console; narrow supervisor journal confirmed the HALT at 19:00:11 and later scheduler gap at 19:00:17. |
 | 16 Dec, about 15:43 | Ran `scripts/reset_halt.sh --yes && systemctl restart polymarket-bot-supervisor` on `/opt/polymarket-bot` | DigitalOcean web console returned `halt cleared`, echoed the prior `execution` fault, and returned to shell without an error. The script records a `manual_reset` event. |
 | 16 Dec, 15:44:02 | Public `/healthz` returned HTTP 200, `OK`, `halted:false` | Independent unauthenticated `curl` check; this does not by itself prove all workers stay fresh over multiple windows. |
+| 16 Dec, about 15:44:41 | Dashboard showed `TRADING`, `all components OK`, 0.1 s data age, trading worker heartbeats under 0.5 s, and `HALT latch: clear` | Authenticated paper dashboard. Its blotter showed one new simulated SOL 5m fill at 15:42:56, increasing lifetime bets from 2,379 to 2,380. This demonstrates workers resumed and paper execution occurred; it is not a ledger audit. |
 
 The historical Claude project conversation also recorded a similar halt and a
 manual recovery attempt. It mentioned clearing `HALT.json` and restarting the
@@ -136,8 +138,8 @@ gap; its timing must match the heartbeat miss to support causation.
   not checked during this investigation.
 - Follow up with execution logs and host metrics to establish the cause, and
   record sustained worker freshness and paper ledger reconciliation. The
-  immediate health check confirms the latch is cleared, not those longer-term
-  checks.
+  immediate health and dashboard checks confirm resumed paper trading, not
+  those longer-term checks.
 
 ## Source index
 
