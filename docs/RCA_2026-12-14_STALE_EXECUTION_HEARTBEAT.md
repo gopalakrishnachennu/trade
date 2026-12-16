@@ -2,16 +2,20 @@
 
 ## Incident status and scope
 
-**Status at last external check (16 Dec 2026, 15:28 ET): unresolved.** The public
-`/healthz` endpoint returned HTTP 503 with `{"status":"HALTED","halted":true}`.
-The dashboard showed the persistent reason `stale_heartbeat (execution):
-heartbeat age 8.1s > 8.0s`. This is the **Polymarket US paper bot** on the
+**Status at last external check (16 Dec 2026, 15:44:02 ET): recovered at the
+health endpoint, with sustained worker freshness still to be verified.** The
+public `/healthz` endpoint returned HTTP 200 with
+`{"status":"OK","halted":false}` after manual reset and supervisor restart.
+Before recovery it returned HTTP 503 with `{"status":"HALTED","halted":true}`.
+The persisted reason was `stale_heartbeat (execution): heartbeat age 8.1s >
+8.0s`. This is the **Polymarket US paper bot** on the
 DigitalOcean `polymarket-bot` droplet. It is separate from both `pmlive-prod`
 and the Poly-Trading repository's local paper implementation.
 
 This record describes what is observed, what the code does, and how to recover.
-The underlying cause of the missed beat remains **unconfirmed** until the
-droplet's logs and host metrics are examined. Do not label a host stall, API
+The underlying cause of the missed beat remains **unconfirmed**. The narrow
+supervisor journal and HALT file were examined, but execution logs and host
+metrics have not yet established what delayed the beat. Do not label a host stall, API
 call, disk problem, or worker defect as the root cause solely from the screen.
 
 ## Impact
@@ -33,10 +37,13 @@ call, disk problem, or worker defect as the root cause solely from the screen.
 | 14 Dec, about 19:00:17 | A `host_stall` event reported a 6.6 s scheduler gap | Dashboard event log. It appeared **after** the HALT event, so it does not by itself explain the earlier missed beat. |
 | 16 Dec, about 15:25 | Dashboard still showed HALTED; trading-role data age was about 159,000 s and watchdog age about 0.1 s | User's screenshot. Approximate screen values, not process telemetry. |
 | 16 Dec, 15:28 | Public health endpoint returned HTTP 503 and `HALTED` | Independent unauthenticated `curl` check. |
+| 16 Dec, 15:40:01 | On the paper droplet, `HALT.json` contained the 14 Dec `execution` fault; supervisor and dashboard systemd units were both active | DigitalOcean web console; narrow supervisor journal confirmed the HALT at 19:00:11 and later scheduler gap at 19:00:17. |
+| 16 Dec, about 15:43 | Ran `scripts/reset_halt.sh --yes && systemctl restart polymarket-bot-supervisor` on `/opt/polymarket-bot` | DigitalOcean web console returned `halt cleared`, echoed the prior `execution` fault, and returned to shell without an error. The script records a `manual_reset` event. |
+| 16 Dec, 15:44:02 | Public `/healthz` returned HTTP 200, `OK`, `halted:false` | Independent unauthenticated `curl` check; this does not by itself prove all workers stay fresh over multiple windows. |
 
 The historical Claude project conversation also recorded a similar halt and a
 manual recovery attempt. It mentioned clearing `HALT.json` and restarting the
-supervisor, but did not prove the present incident's cause or recovery. The
+supervisor, but did not prove the present incident's cause. The
 **current supported path** in this repository is `scripts/reset_halt.sh --yes`
 after diagnosis; see `OPERATIONS.md` and the script itself. Do not delete the
 latch file by hand.
@@ -127,8 +134,10 @@ gap; its timing must match the heartbeat miss to support causation.
   any code change. The current repository has a heartbeat side thread,
   non-fsync heartbeat writes and a host-stall guard, but deployment parity was
   not checked during this investigation.
-- Keep this record updated with the confirmed cause, exact repair, reset time,
-  post-reset freshness and ledger reconciliation once server access returns.
+- Follow up with execution logs and host metrics to establish the cause, and
+  record sustained worker freshness and paper ledger reconciliation. The
+  immediate health check confirms the latch is cleared, not those longer-term
+  checks.
 
 ## Source index
 
@@ -136,6 +145,7 @@ gap; its timing must match the heartbeat miss to support causation.
 - `src/polymarket_bot/runtime/{heartbeat,watchdog,supervisor,interlock,bus}.py`
 - `scripts/reset_halt.sh`
 - `deploy/polymarket-bot-supervisor.service`
-- Droplet-only evidence pending: `data/runtime/HALT.json`,
-  `data/runtime/events.jsonl`, `data/runtime/execution.log`, systemd journal,
-  DigitalOcean host metrics. These are deliberately excluded from Git.
+- Droplet-only evidence viewed: `data/runtime/HALT.json` and a narrow systemd
+  supervisor journal excerpt. Evidence still pending: `data/runtime/events.jsonl`,
+  `data/runtime/execution.log`, DigitalOcean host metrics and paper ledger
+  reconciliation. Runtime data are deliberately excluded from Git.
